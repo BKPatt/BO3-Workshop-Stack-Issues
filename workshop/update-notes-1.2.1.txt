@@ -1,0 +1,8 @@
+Workshop Stack 1.2.1 — fixes for 1.2.0
+
+- Fixed a crash during matches when a script dealt radius damage without naming a weapon (for example ZM Bots with BO2 Grief Characters on Nacht der Untoten).
+- Activating Workshop Stack and applying a stack are fast again. 1.2.0 could take minutes on slower PCs; loading in and out of matches is quicker too.
+- The Ultimate CoD Character Mod and the Definitive BO1/BO2 character mods work again (duplicate clientfield registration, GitHub #19).
+- All-around Enhancement's own lobby entries (AETHER STORY, DOWNLOAD FROM CLIPBOARD) show again; only entries added by Workshop Stack are fitted to the menu.
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

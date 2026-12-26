@@ -1,0 +1,6 @@
+Workshop Stack 1.2.4 — hotfix
+
+- Fixed ZM Bots' bots standing still (Follow and Wander do nothing) when Girls' Frontline or a similar mod is above ZM Bots, a 1.2.2 regression.
+- Fixed a crash when returning from a match with Reaper Collection Rebuilt above Girls' Frontline.
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

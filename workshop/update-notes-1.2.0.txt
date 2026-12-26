@@ -1,0 +1,13 @@
+Workshop Stack 1.2.0 — many-mod compatibility
+
+Rebuilt from 1.1.1 (the 1.1.2–1.1.4 line is retired).
+
+- Component rankings: choose which mod wins weapons, sounds, UI, scripts and other groups separately from the load order. Presets save stacks.
+- Same-named scripts, server/client halves, system registrations and gametype settings now stay with the right mod, fixing many "Clientfield Mismatch" disconnects and UI errors with several mods.
+- Weapons, images, materials, meshes, asset entries, streaming files, sound/package memory, client systems and client FX grow on demand, or fall back to BO3's native limits.
+- Switching stacks between games no longer corrupts textures, loads black maps, stalls loading or crashes on Clear All.
+- Lobby entries from menu mods (TF Zombie Options, UEM) merge into another mod's frontend.
+- bo3_stack.log is bounded (64 MiB per run).
+- Co-op stack sharing for friends' lobbies (not yet tested with two players).
+
+Tested in solo/private Zombies on builds 24784313 and 21201493, with and without T7Patch and CleanOps, with stacks of up to nine mods. Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

@@ -1,14 +1,14 @@
 # BO3 Workshop Stack — issues and feature requests
 
-This is the public issue tracker for **BO3 Workshop Stack (Experimental)** by DejaBOOMcya. It also hosts the mod's source code as of version 1.1.1 (MIT licensed). Game files, downloaded mods and binaries are not hosted here.
+This is the public issue tracker for **BO3 Workshop Stack (Experimental)** by DejaBOOMcya. It also hosts the mod's source code as of version 1.2.8 (MIT licensed). Game files, downloaded mods and binaries are not hosted here.
 
 - **Download / update:** [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3798094543)
 - **Report a bug, request a feature, or ask for help:** [Open an issue](https://github.com/BKPatt/BO3-Workshop-Stack-Issues/issues/new/choose)
 - **Support development:** [Patreon](https://www.patreon.com/DejaBOOMcya)
 
-## Source code — 1.1.1
+## Source code — 1.2.8
 
-This repository contains the Workshop Stack source for the published 1.1.1 release: the native extension (`native/`), the Workshop Lua and zone sources (`workshop/`), build and diagnostic scripts (`dev/`) and the legacy launcher. See [SOURCE_README.md](SOURCE_README.md) for the full project description and [LICENSE](LICENSE) / [THIRD_PARTY.md](THIRD_PARTY.md) for notices. Later development is not included.
+This repository contains the Workshop Stack source for the published 1.2.8 release: the native extension (`native/`), the Workshop Lua and zone sources (`workshop/`), build and diagnostic scripts (`dev/`) and the legacy launcher. See [SOURCE_README.md](SOURCE_README.md) for the full project description and [LICENSE](LICENSE) / [THIRD_PARTY.md](THIRD_PARTY.md) for notices.
 
 Build on Windows with CMake 3.20+, Visual Studio 2022 C++ Build Tools and a Windows SDK:
 
@@ -20,9 +20,9 @@ ctest --test-dir native/build -C Release --output-on-failure
 
 `dev/build-workshop.ps1` builds a local Workshop folder with BO3 Mod Tools; it never uploads anything. A fresh build uses publisher ID `0`, so publishing it creates your own new Workshop item. Please don't republish this mod under its name; link to the official Workshop item instead.
 
-## Latest release — 1.1.1
+## Latest release — 1.2.8
 
-Version **1.1.1**, published September 10, 2026, restores support after the BO3 update to Steam build **24784313**. The previous build **21201493** remains supported for players who downpatch for old T7. Future game updates will preserve previously supported builds.
+Version **1.2.8**, published December 26, 2026, expands the server script-variable pool 4× (130,000 → 524,288 slots) to fix Round 3–4 "Connection Interrupted" freezes in large 18-player/bot/character stacks, preserves near-image weapon pointer tables so All-around Enhancement 4.2.0 hides the weapon's left arm during perk drinks, stabilizes stacked AAE HUDs and pause menus, reconciles clientfield bit widths across all eight sets on local servers, restores vanilla online wire formats while zero mods are applied, and adds pre-2023 Steam build **10631950** support alongside builds **24784313** and **21201493**.
 
 Close BO3 and let Steam finish downloading the update before activating Workshop Stack again. See the [Steam change notes](https://steamcommunity.com/sharedfiles/filedetails/changelog/3798094543) for release details.
 
@@ -34,7 +34,7 @@ Workshop comments remain open for discussion and feedback, but they are not the 
 
 Reporting issues and suggesting features is free. Patreon support is optional and does not guarantee a fix, compatibility with a particular mod, or a delivery date. If your Patreon membership includes focused help, open the GitHub issue first and privately share its link through Patreon; do not post payment or membership details here.
 
-## Quick start — 1.1.1
+## Quick start — 1.2.8
 
 1. Subscribe to Workshop Stack and each gameplay mod/map you want. Let Steam finish downloading.
 2. Start BO3 through Steam. For the tested Scroptss T7 v3.04 setup on build 21201493, start T7 first and wait for its version to appear before activating Workshop Stack. Old T7 on build 24784313 is unverified.
@@ -56,12 +56,13 @@ If the log was not created, cannot be found, or cannot be uploaded, explain why 
 
 ## Supported game builds and T7
 
-Version 1.1.1 supports these exact Windows x64 Steam executables:
+Version 1.2.8 supports these exact Windows x64 Steam executables:
 
 | Steam build | BlackOps3.exe SHA-256 |
 | --- | --- |
 | **24784313** — updated game | `51ca63bbc660e0826943c60da67606f6bcb4b3b519528b5e0548c68c9423a323` |
 | **21201493** — retained for old T7/downpatching | `9ba98dba41e18ef47de6c63937340f8eae7cb251f8fbc2e78d70047b64aa15b5` |
+| **10631950** — pre-2023 executable for BOIII/Ezz setups (native table limits) | `66b95eb4667bd5b3b3d230e7bed1d29ccd261d48ca2699f01216c863be24ff44` |
 
 Downpatching to the exact supported build 21201493 is supported. Unknown executable hashes and alternative clients remain unsupported. If startup still reports an unsupported executable after updating, include the observed hash and the log in your issue.
 
@@ -73,4 +74,4 @@ The compatibility fix passed brief solo/private Nacht Revamped + Ultimis gamepla
 
 Experimental and primarily tested in solo/private Zombies. Co-op stack synchronization, matchmaking, campaign, multiplayer, arbitrary native patches, and long-session stability are unverified. There is no fixed loader selection cap, but BO3's zone, asset, and memory limits still apply.
 
-Version 1.1.1 retains the 1.1.0 batch editor, first-mod asset priority, secondary-mod streaming and precache fixes, guarded Nacht Revamped/Ultimis startup compatibility, T7 compatibility improvements, dynamic package/asset capacity, and all 12 localized startup variants. Tests are smoke tests, not a promise that every mod combination works.
+Version 1.2.8 includes component rankings, saved presets, in-game Turn Off Stack mode, co-op stack sharing, GSC/CSC and Lua UI/HUD composition, expanded asset/zone/weapon/model/FX/clientfield/server-variable capacities, and all 12 localized startup variants. Tests are smoke tests, not a promise that every mod combination works.

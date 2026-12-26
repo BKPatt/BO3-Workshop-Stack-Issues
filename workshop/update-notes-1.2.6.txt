@@ -1,0 +1,10 @@
+Workshop Stack 1.2.6
+
+- Turn Workshop Stack off without restarting BO3 (TURN OFF STACK in the editor).
+- Fixed co-op "Client/Server Index Mismatch" for every player joining a host.
+- Fixed All-around Enhancement 4.0.0 closing BO3.
+- Raised limits that large stacks hit: effects, XPAK files, models, packages, package memory and per-player clientfields.
+- Fixed missing pause rows, blank main menus and "Clientfield Mismatch" with several mod pairs (Killfeed, Weaponry Overhaul, Spiritual Invasion, AAE, Girls' Frontline, T6MOD, Reaper, Basic 18-player Mod, More Team Bots).
+- Fixed an in-game crash with AAE + Spiritual Invasion.
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

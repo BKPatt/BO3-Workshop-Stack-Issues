@@ -1,0 +1,7 @@
+Workshop Stack 1.2.7
+
+- Fixed the frame-rate drop with Workshop Stack loaded (introduced in 1.2.6).
+- Fixed All-around Enhancement 4.1.x closing BO3, with or without T7Patch.
+- Fixed crashes with very large stacks that include AAE 4.1.x.
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

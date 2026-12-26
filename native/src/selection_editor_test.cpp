@@ -5,29 +5,35 @@
 void check_editor(bool value,const char* message) {
     if(!value)throw std::runtime_error(message);
 }
-int native_checks{},reloads{},load_state{};
+int native_checks{},load_state{};
 bool assets_busy{};
-std::string reloaded_context;
 void test_check(int){++native_checks;}
 bool test_busy(){return assets_busy;}
-void test_reload(int client,const char* context,bool restart){
-    check_editor(client==0 && restart,"Reload used unexpected native arguments");
-    ++reloads;reloaded_context=context;
-}
 
 int main() {
-    check_mod_changes=test_check;mod_assets_busy=test_busy;load_mod_by_id=test_reload;mod_load_state=&load_state;
+    check_mod_changes=test_check;mod_assets_busy=test_busy;mod_load_state=&load_state;
     stack_initialized=true;
-    WorkshopData applied{};strcpy_s(applied.publisher_id,"last");stack={applied};
-    ui_reload_pending=true;
-    mod_change_check_hook(1);
-    check_editor(!reloads && ui_reload_pending,"Secondary client consumed pending reload");
-    load_state=2;mod_change_check_hook(0);
-    check_editor(!reloads && ui_reload_pending,"Reload interrupted an existing transition");
-    load_state=0;assets_busy=true;mod_change_check_hook(0);
-    check_editor(!reloads && ui_reload_pending,"Reload interrupted asset loading");
-    assets_busy=false;mod_change_check_hook(0);mod_change_check_hook(0);
-    check_editor(reloads==1 && reloaded_context=="last" && !ui_reload_pending && native_checks==5,"Same-profile reload was skipped, duplicated, or bypassed native updates");
+    mod_change_check_hook(0);
+    check_editor(native_checks==1,"Mod update hook bypassed native updates");
+    // An unchanged settings mod: the empty stack is loaded first, and the
+    // applied stack follows through the lobby once BO3 has left that mod.
+    WorkshopData applied{};strcpy_s(applied.publisher_id,"last");
+    const auto ranking=std::make_shared<const component_ranking::Config>();
+    pending_apply=PendingApply{{applied},ranking,"last","last"};
+    std::vector<std::string> sources;bool accept=true;
+    const auto run=[&](std::string_view source){sources.emplace_back(source);return accept;};
+    check_editor(!continue_pending_apply("last",run) && pending_apply && stack.empty() && sources.empty(),"Applied stack loaded before its settings mod unloaded");
+    load_state=2;
+    check_editor(!continue_pending_apply("",run) && pending_apply && sources.empty(),"Applied stack interrupted an existing transition");
+    load_state=0;assets_busy=true;
+    check_editor(!continue_pending_apply("",run) && pending_apply && sources.empty(),"Applied stack interrupted asset loading");
+    assets_busy=false;
+    check_editor(continue_pending_apply("",run) && !pending_apply && sources.size()==1 &&
+        sources[0]=="Engine.LobbyVM_CallFunc('LoadMod',{ugcName=\"last\",ugcType=LuaEnums.MODS_BASE_PATH,ugcVersion=1})" &&
+        stack.size()==1 && current_settings_context()=="last" && component_rules.load()==ranking,"Pending stack was not loaded through the lobby");
+    check_editor(!continue_pending_apply("",run) && sources.size()==1,"Pending stack loaded twice");
+    pending_apply=PendingApply{{applied},ranking,"","last"};accept=false;
+    check_editor(!continue_pending_apply("",run) && !pending_apply && stack.empty(),"Refused lobby load left a stack the game did not load");
     check_editor(lua_bindings::boolean_true({1,0,0x27a00000001}),"HKS true rejected stale upper union bytes");
     check_editor(!lua_bindings::boolean_true({1,0,0x27a00000000}),"HKS false accepted stale upper union bytes");
     check_editor(!lua_bindings::boolean_true({3,0,1}),"Non-boolean accepted as frontend permission");

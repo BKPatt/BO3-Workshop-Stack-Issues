@@ -38,6 +38,12 @@ int main(int argc,char** argv) {
     for(size_t i=0;i<first.size();++i)if((i<12 || i>=16) && i!=0x44)
         check_dependencies(combined[i]==first[i],"Existing script bytecode or metadata moved/changed");
     check_dependencies(script_dependencies::merge(combined,{"scripts/zm/second"})==combined,"Repeated assembly changed the script");
+    auto fronted=script_dependencies::merge(combined,{"scripts/zm/second","scripts/zm/third","scripts/zm/fourth"},true);
+    check_dependencies(script_dependencies::includes(fronted)==std::vector<std::string>{"scripts/zm/third","scripts/zm/fourth",
+        "scripts/zm/first","scripts/shared/system_shared","scripts/zm/second"},"Front includes lost order or contained duplicates");
+    for(size_t i=0;i<combined.size();++i)if((i<12 || i>=16) && i!=0x44)
+        check_dependencies(fronted[i]==combined[i],"Front assembly moved or changed existing bytes");
+    check_dependencies(script_dependencies::merge(combined,{"scripts/zm/first"},true)==combined,"Repeated front assembly changed the script");
     std::vector<std::string> many;
     for(int i=0;i<255;++i)many.push_back("scripts/fixture_"+std::to_string(i));
     auto full=script_dependencies::merge(script,many);

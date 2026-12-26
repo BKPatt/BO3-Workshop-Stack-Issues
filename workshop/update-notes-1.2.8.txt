@@ -1,0 +1,11 @@
+Workshop Stack 1.2.8
+
+- Fixed progressive lag and the Round 3-4 "Connection Interrupted" freeze when stacking 18-player, bot and character mods by raising the server script variable pool 4x from 130,000 to 524,288 slots.
+- Fixed All-around Enhancement 4.2.0 showing two left hands during the left-hand perk drink animation.
+- Fixed missing HUD widgets and pause-menu freezes or crashes when stacking All-around Enhancement with character, HUD and pause mods.
+- Fixed "Server Disconnected - Clientfield mismatch" on custom maps when loading multiple mods (such as Night Fever with Console/Electric Cherry mods) by synchronizing clientfield bit widths across all sets on local servers.
+- Added support for the pre-2023 Steam executable (Build 10631950) used by BOIII/Ezz setups, including boiii_players preset saves.
+- Fixed "Server connection has been interrupted" in vanilla online Zombies while Workshop Stack has 0 mods applied or is turned off.
+- Fixed "Could not find zone 'en_zm_mod'" when applying a new stack that keeps the currently active settings mod.
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

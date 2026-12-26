@@ -1,0 +1,7 @@
+Workshop Stack 1.2.5
+
+- Fixed "Server Disconnected - Clientfield Mismatch" with The Dutchman's Zombies UI Overhaul + above TF's Zombie Options.
+- Fixed co-op "Client/Server Index Mismatch" between two PCs with identical stacks.
+- Fixed hitches from repeated script errors being logged hundreds of times a second.
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

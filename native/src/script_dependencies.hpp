@@ -32,8 +32,13 @@ inline std::vector<std::string> includes(std::span<const unsigned char> bytes) {
 }
 // Append strings and a new include table. Bytecode, imports, exports, and all
 // existing relative addresses remain byte-for-byte at their original offsets.
-inline std::vector<unsigned char> merge(std::span<const unsigned char> original,const std::vector<std::string>& additions) {
+// With `front`, the added names come first in the table. The engine links and
+// initializes direct includes in table order, so the script's own includes
+// then initialize after the added ones.
+inline std::vector<unsigned char> merge(std::span<const unsigned char> original,const std::vector<std::string>& additions,
+    bool front=false) {
     auto names=includes(original);
+    const auto existing=names.size();
     std::vector<unsigned char> result(original.begin(),original.end());
     std::vector<uint32_t> offsets;
     const auto old_table=read32(original,12);
@@ -46,6 +51,7 @@ inline std::vector<unsigned char> merge(std::span<const unsigned char> original,
         result.insert(result.end(),name.begin(),name.end());result.push_back(0);
     }
     if(names.size()==original[0x44])return result;
+    if(front)std::rotate(offsets.begin(),offsets.begin()+static_cast<std::ptrdiff_t>(existing),offsets.end());
     while(result.size()%4)result.push_back(0);
     const uint32_t table=static_cast<uint32_t>(result.size());
     for(const auto value:offsets) {

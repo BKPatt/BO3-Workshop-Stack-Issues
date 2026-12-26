@@ -1,0 +1,7 @@
+Workshop Stack 1.2.3 — hotfix for 1.2.2
+
+- Fixed the main menu losing its buttons (and the controller doing nothing) when Girls' Frontline or Reaper Collection Rebuilt is not the last mod (GitHub #25, #26).
+- Fixed "Clientfield Mismatch" on Kino der Toten with More Zombie Players, EXTRA BOSSES, Girls' Frontline, ZM Bots, CHAOS and Cause And Effect (GitHub #25).
+- Fixed "Could not find zone 'en_zm_mod'" after applying a stack that keeps the same last mod (for example removing the mod above it).
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

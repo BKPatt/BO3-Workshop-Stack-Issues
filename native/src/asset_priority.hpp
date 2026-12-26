@@ -5,7 +5,7 @@
 #include "stack_logic.hpp"
 
 namespace asset_priority {
-struct Rank {size_t position;std::string provider;};
+struct Rank {size_t position;std::string provider;bool operator==(const Rank&) const=default;};
 using Table=std::map<std::string,Rank,std::less<>>;
 inline std::string_view base_zone(std::string_view name) {
     // The native converter adds language and patch variants to a mod zone.

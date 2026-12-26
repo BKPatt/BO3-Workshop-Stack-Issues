@@ -9,6 +9,19 @@
 #include "stack_logic.hpp"
 
 namespace stack_logic {
+// BO3 refuses every mod package while it has no mod active: "Could not find
+// zone 'en_zm_mod'" is a fatal error, raised before the package's path is
+// looked up, so Workshop Stack cannot route it to its provider. BO3 always has
+// a mod active when it asks for a mod package itself. An applied stack can be
+// waiting for its settings mod, though: after the stock unload, the lobby can
+// drop the second LoadMod and enter the Zombies lobby with no mod (GitHub #46).
+// Until a mod is active, plan BO3's own packages only.
+template<class Mod>
+std::vector<Mod> loadable_selection(std::vector<Mod> selected,std::string_view active_mod) {
+    if(active_mod.empty())selected.clear();
+    return selected;
+}
+
 struct ZoneInfo {
     const char* name;
     int alloc_flags, free_flags, alloc_slot, free_slot;

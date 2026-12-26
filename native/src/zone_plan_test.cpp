@@ -74,5 +74,18 @@ int main() {
     const std::array with_zombies{zombies[0],requested[1]};
     ZonePlan zombies_once(with_zombies,core_last,has,id);
     check(zombies_once.zones.size()==3,"Existing Zombies request was duplicated");
-    std::cout<<"Package plans through 512 providers / 1,537 packages, stable names, sparse modes, map isolation, unload flags, and core startup passed.\n";
+    // GitHub #46: All-around Enhancement (core only) then Killfeed (core and
+    // Zombies), applied after AAE alone. The lobby dropped the LoadMod that
+    // follows the stock unload and entered the Zombies lobby with no mod; a
+    // planned zm_mod then stopped BO3 ("Could not find zone 'en_zm_mod'").
+    using stack_logic::loadable_selection;
+    const std::vector<Mod> issue46{{"2631943123",true,false,false},{"3570579829",true,true,true}};
+    ZonePlan no_mod(zombies,loadable_selection(issue46,""),has,id);
+    check(no_mod.zones.size()==1 && std::string(no_mod.zones[0].name)=="zm_common","A stack with no active mod planned mod packages");
+    ZonePlan no_mod_core(restore,loadable_selection(issue46,""),has,id);
+    check(no_mod_core.zones.size()==1 && !no_mod_core.zones[0].name,"A stack with no active mod named BO3's empty core package");
+    ZonePlan settings_active(zombies,loadable_selection(issue46,"2631943123"),has,id);
+    check(settings_active.zones.size()==2 && std::string(settings_active.zones[1].name)=="zm_mod","An active settings mod lost the stack's Zombies package");
+    check(loadable_selection(issue46,"other").size()==2,"Any active mod must keep the whole stack routable");
+    std::cout<<"Package plans through 512 providers / 1,537 packages, stable names, sparse modes, map isolation, unload flags, core startup, and no-active-mod plans passed.\n";
 }

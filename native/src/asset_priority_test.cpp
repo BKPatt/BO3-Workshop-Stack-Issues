@@ -57,10 +57,21 @@ int main() {
         first=priority_entry(85,&original,1);second=priority_entry(85,&combined,2);
         check_priority(priority_hook(&second,&first)==1 && priority_hook(&first,&second)==0,"Top priority hid a composed precache");
         struct Script{const char* name;uint32_t length,padding;const unsigned char* buffer;};
-        auto script=std::make_shared<std::vector<unsigned char>>(128);retained_startup_scripts.push_back(script);
+        auto script=std::make_shared<std::vector<unsigned char>>(128);retained_compositions.push_back(script);composition_outputs[script->data()]={"scripts/test.gsc","22"};
         unsigned char old_script[128]{};Script original_script{"scripts/test.gsc",128,0,old_script},merged_script{"scripts/test.gsc",128,0,script->data()};
+        // A composed script keeps its base provider's place: a higher-priority
+        // fresh script displaces a lower provider's output (it is recomposed at
+        // the next idle point), and a lower-priority one never displaces it.
         first=priority_entry(54,&original_script,1);second=priority_entry(54,&merged_script,2);
-        check_priority(priority_hook(&second,&first)==1 && priority_hook(&first,&second)==0,"Top priority hid a composed startup script");
+        check_priority(priority_hook(&first,&second)==1 && priority_hook(&second,&first)==0,"Lower provider's composed script outranked a fresh top-priority script");
+        composition_outputs[script->data()]={"scripts/test.gsc","11"};
+        unsigned char lower_script[128]{};Script fresh_lower{"scripts/test.gsc",128,0,lower_script};
+        first=priority_entry(54,&merged_script,1);second=priority_entry(54,&fresh_lower,2);
+        check_priority(priority_hook(&second,&first)==0 && priority_hook(&first,&second)==1,"Lower-priority fresh script displaced a composed top-priority script");
+        // Outputs without a selected base provider (engine scripts) stay active.
+        composition_outputs[script->data()]={"scripts/test.gsc",""};
+        first=priority_entry(54,&original_script,1);second=priority_entry(54,&merged_script,2);
+        check_priority(priority_hook(&second,&first)==1 && priority_hook(&first,&second)==0,"Composed engine script lost to a provider copy");
         // A lower-priority sound bank must not relabel the winning bank's owner.
         first=priority_entry(10,&first_header,1);second=priority_entry(10,&second_header,2);link_asset=priority_link;
         current_extra="11";const auto active=asset_hook(&first,1);

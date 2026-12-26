@@ -1,13 +1,28 @@
-[h1]BO3 Workshop Stack (Experimental) — 1.1.1[/h1]
+[h1]BO3 Workshop Stack (Experimental) — 1.2.8[/h1]
 Load and manage multiple subscribed Black Ops III Workshop mods from BO3's MODS menu. No separate launcher is needed.
 
 [b]Bugs, feature requests, and setup help: [url=https://github.com/BKPatt/BO3-Workshop-Stack-Issues/issues/new/choose]open a GitHub issue[/url]. Please use GitHub instead of Workshop comments for reports so they can be tracked.[/b]
 [url=https://www.patreon.com/DejaBOOMcya]Optional monthly support on Patreon[/url] helps with development and testing. Reporting bugs and requesting features stay free. Workshop comments remain open for discussion and feedback.
 
-[h2]What's new in 1.1.1[/h2]
-Restores Workshop Stack after the game update to Steam build 24784313. The previous build 21201493 remains supported for people who downpatch for old T7. Each build uses its own verified native profile, with executable and hook checks preserved. Future game updates will keep previously supported builds available.
+[h2]New in 1.2.8[/h2]
+[list]
+[*]Round 3–4 "Connection Interrupted" freeze with 18-player, bot and character stacks: server script variable limit raised 4x (130,000 to 524,288 slots).
+[*]All-around Enhancement 4.2.0: weapon left arm hides during perk drinks, and stacked HUD/pause menus no longer lose widgets or freeze.
+[*]Vanilla online Zombies works while Workshop Stack has 0 mods applied or is turned off; expanded network formats activate automatically when a stack is applied.
+[*]Custom-map "Clientfield mismatch" fixed across all clientfield sets when stacking mods (such as Night Fever + Console/Electric Cherry mods).
+[*]Pre-2023 Steam executable ([b]10631950[/b]) used by BOIII/Ezz setups supported alongside [b]24784313[/b] and [b]21201493[/b], including [b]boiii_players[/b] presets.
+[*]Applying a stack that keeps the active settings mod (such as AAE + Killfeed after AAE alone) no longer stops on missing [b]en_zm_mod[/b].
+[/list]
 
-Includes the 1.1.0 selection editor, individual removal and reordering, one Apply transition, and Loaded Mods viewer in menus and lobbies, plus streaming, shared precache, T7, capacity, and localized startup fixes.
+[h2]Highlights from 1.2.0 to 1.2.7[/h2]
+[list]
+[*][b]Turn off in-game:[/b] [b]TURN OFF STACK[/b] in the editor unloads all mods and restores BO3's own MODS menu without restarting.
+[*][b]Component rankings & presets:[/b] choose which mod wins weapons, sounds, UI, scripts and other groups separately from load order, and save stacks as presets.
+[*][b]Script, Lua & menu composition:[/b] displaced scripts keep functions/registrations other mods need, lobby/pause rows merge across mods, and per-mod custom-class saves stay separate.
+[*][b]Expanded limits:[/b] 65,534 weapons, 65,535 zones/materials/meshes, 65,280 images, 16,384 models, 8,191 client FX, 999 networked FX, 128 XPAKs, 192-bit actor/toplayer and 160-bit scriptmover clientfields, plus package/sound memory overflow.
+[*][b]Co-op stack sharing:[/b] friends joining your lobby adopt your stack automatically and see a notice if builds or revisions differ.
+[/list]
+Builds 24784313, 21201493 and pre-2023 10631950 are supported. Linux/Proton: expansions fall back to native limits when near memory cannot be reserved (untested on Proton).
 
 [h2]How to use[/h2]
 [olist]
@@ -15,30 +30,30 @@ Includes the 1.1.0 selection editor, individual removal and reordering, one Appl
 [*]Start BO3 through Steam. Open [b]MODS[/b] at the main menu and load [b]BO3 Workshop Stack[/b]. Confirm [b]READY[/b].
 [*]Reopen MODS. Click a mod or press [b]Enter / A[/b] to add or remove it. Your draft stays in the editor without reloading.
 [*]Use [b]Left / Right[/b] to switch panes. In the numbered load order, use [b]Q / E[/b], controller [b]LB / RB[/b], or [b]Move Up / Move Down[/b] to reorder.
-[*]Choose [b]Apply Changes[/b] or press [b]F / Y[/b] when finished. BO3 reloads once for the whole batch. [b]Reset Changes[/b] restores the active stack; [b]Cancel / Back[/b] discards edits. [b]Clear All (U / left stick)[/b] is staged until you apply.
-[*]In the main menu or a lobby, press [b]L / right stick[/b] or click the top-right [b]LOADED MODS[/b] prompt to see the active stack in order. The panel shows applied changes only. It and its prompt are hidden during gameplay.
+[*]Optional: [b]Components (C / left trigger)[/b] picks which mod wins each component group. [b]Presets (O / Start)[/b] saves or loads a stack's order, settings profile and rankings.
+[*]Choose [b]Apply Changes[/b] or press [b]F / Y[/b] when finished. BO3 reloads once for the whole batch. [b]Clear All (U / left stick)[/b] is staged until you apply.
+[*]In the main menu or a lobby, press [b]L / right stick[/b] or click [b]LOADED MODS[/b] to see the active stack.
 [*]Choose your Zombies map normally and start a private game. Activate the loader and select your stack again after restarting BO3.
+[*]To turn Workshop Stack off without restarting, choose [b]TURN OFF STACK[/b] at the top of the editor (or press [b]Clear All[/b] twice on an empty draft). BO3's own MODS menu returns; select Workshop Stack there to turn it back on.
 [/olist]
 
 [h2]Load order and settings[/h2]
-[b]Put your highest-priority gameplay mod first.[/b] Item 1 wins duplicate mod asset definitions over item 2, then item 3, including across core and Zombies loading phases. The numbered LOAD ORDER pane and LOADED MODS panel show this order.
+[b]Put your highest-priority gameplay mod first.[/b] Item 1 wins duplicate assets over item 2, and so on, unless a component ranking says otherwise. Unique assets from every mod always load.
 
-Mod-specific saved options use the [b]last gameplay mod[/b] in the applied order, shown as the editor's settings profile. For COLDWAR HEALTH BAR with TF Options, put TF last. Shared precache requests are combined where supported; conflicting scripts, weapons, rules, and HUDs are not universally mergeable.
+Mod-specific saved options use the [b]last gameplay mod[/b] in the applied order, shown as the editor's settings profile. Mods that keep their options in the custom-class save (TF's Zombie Options, ZShare) each use their own save. Two mods that replace the same gameplay script with different logic still cannot both run their version; the higher-ranked one wins.
 
-There is no fixed loader selection cap, and Workshop Stack itself is not a gameplay slot. BO3's zone, asset, memory, and MODS-menu limits still apply. More RAM does not make conflicting mods compatible.
+There is no fixed selection cap, and Workshop Stack itself is not a gameplay slot. Some limits are network formats and cannot grow past a point, such as 999 effects per map; the log names which mods add them when one is reached.
 
 [h2]T7 and compatibility[/h2]
-Supports the exact Windows x64 Steam executables from builds [b]24784313[/b] and [b]21201493[/b]. Support for 21201493 is retained for people who downpatch for old T7. Future build support is added alongside existing supported builds. Unknown executable hashes and alternative clients are unsupported. The loader checks the executable and hook bytes before applying native changes; it does not modify the game executable on disk.
+Supports the exact Windows x64 Steam executables from builds [b]24784313[/b], [b]21201493[/b] (kept for people who downpatch for old T7) and [b]10631950[/b] (pre-2023 executable used by BOIII/Ezz setups; uses BO3's native table limits). Unknown executable hashes are unsupported. The loader checks the executable and hook bytes before applying native changes; it does not modify the game executable on disk.
 
-The tested Scroptss T7 v3.04 setup uses game build [b]21201493[/b]: [b]start T7 before BO3 and wait for its version to appear before activating Workshop Stack[/b]. Recognized compatible patches are preserved. The reproduced late-attachment crash for that T7 layout at the main menu is also fixed. Old T7 on build 24784313 and starting T7 during a match are unverified; other versions need separate testing.
+Tested with T7Patch 3.04/3.07/3.09 on 21201493 and T7Patch 3.06/3.07/3.09 and CleanOps on 24784313. [b]Start T7Patch before BO3.[/b] AAE 4.1.7 and 4.2.0 work on both Steam builds.
 
-Includes fixes for secondary-mod XPAK and sound-bank routing, combined precache lists, and the inspected startup conflict between [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3596966808]Nacht Revamped[/url] and [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3543204459]TameCoot's Ultimis[/url]. That startup adapter only applies to the tested script versions. These fixes do not guarantee every character, voice, weapon combination, or long session. Mods using the shared HUDInject convention also have a compatibility adapter.
-
-[b]Experimental, primarily tested in solo/private Zombies.[/b] Co-op stack synchronization, matchmaking, campaign, multiplayer, and long-session stability remain unverified. Other creators' mods are not bundled; subscribe to their original items.
+[b]Experimental, primarily tested in solo/private Zombies[/b], including stacks of seven to nine mods. Co-op stack sharing (friends joining your lobby get your stack) is included but not yet tested with two players; every player needs Workshop Stack. Matchmaking, campaign, multiplayer and long sessions remain unverified. Other creators' mods are not bundled; subscribe to their original items.
 
 [h2]Get help or support development[/h2]
 [url=https://github.com/BKPatt/BO3-Workshop-Stack-Issues/issues/new/choose][b]GitHub: bug reports, feature requests, and setup help[/b][/url]
-Search existing issues first. Include your mod/map Workshop links, exact applied load order, game language/build, T7 version and startup order, reproduction steps, and the specific error. The loader log is [b]bo3_stack.log[/b] inside [b]steamapps/workshop/content/311210/3798094543[/b]. For combination failures, try to find the smallest stack that reproduces the problem. Remove personal information before attaching logs. The tracker contains no mod source code.
+Search existing issues first. Include your mod/map Workshop links, exact applied load order, game language/build, T7 version and startup order, reproduction steps, and the specific error. The loader log is [b]bo3_stack.log[/b] inside [b]steamapps/workshop/content/311210/3798094543[/b]. For combination failures, try to find the smallest stack that reproduces the problem. Remove personal information before attaching logs. The tracker also hosts the mod source code; binaries are not hosted there.
 
 [url=https://www.patreon.com/DejaBOOMcya][b]Patreon: optional monthly support[/b][/url]
 Supporter ($3), Feature Input ($8), and Focused Bug Support ($20, limited to five members). Higher tiers offer extra input and troubleshooting attention when development time allows. This is a hobby project: no response deadlines, monthly work quotas, guaranteed fixes, or commissioned development. Open reports on GitHub first; focused-support members can then privately send their issue link through Patreon.

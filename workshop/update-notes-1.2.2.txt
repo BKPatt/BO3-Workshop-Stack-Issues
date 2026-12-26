@@ -1,0 +1,13 @@
+Workshop Stack 1.2.2 — fixes for 1.2.1
+
+- Fixed missing "Hold F" interaction prompts in matches (nothing or only "New" at perks, wall buys and the Mystery Box), for example with All-around Enhancement (GitHub #22).
+- Fixed "Clientfield Mismatch" with Infinite Gobble Gum + Solo Easter Eggs + BO1 Weapon Pack (GitHub #23), and with CoD WaW HUD + Nacht der Untoten / Verrückt [REVAMPED].
+- The higher mod's HUD and settings now win when a lower mod's scripts are merged in.
+- ZShare and TF's Zombie Options work together in either order (GitHub #24). Mods that keep options in the custom-class save (TF, ZShare) now each keep their own save, and TF's options apply when the WaW, BO1 or BO2 weapon pack is above TF.
+- Other mods' pause-menu rows (such as ZShare's) show with the character mods and AAE Lite.
+- Fixed UEM's HUD when ZTweaks is also selected (slow End Game, Lua errors, a crash when downed).
+- Raised the scriptmover clientfield limit ("scriptmover is out of space").
+- Fixed a black screen or "Startup timed out" message when activating Workshop Stack on a busy or slower PC.
+- Co-op (GitHub #21): every player needs Workshop Stack and the same stack. Joining friends now get a notice when the host's stack or a mod revision differs, and the host is warned about players without it.
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

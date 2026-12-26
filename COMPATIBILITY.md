@@ -1,6 +1,6 @@
 # Compatibility and reporting
 
-Version 1.1.1, published September 10, 2026, adds Steam build 24784313 support and retains build 21201493. See VERIFICATION.md for exact binaries and checks.
+Version 1.2.8, published December 26, 2026, supports Steam builds 24784313, 21201493, and pre-2023 10631950. See VERIFICATION.md for exact binaries and checks.
 
 ## Game builds and downpatching
 
@@ -10,6 +10,7 @@ The loader selects separate native address and patch profiles by exact executabl
 | --- | --- |
 | 24784313 | `51ca63bbc660e0826943c60da67606f6bcb4b3b519528b5e0548c68c9423a323` |
 | 21201493 | `9ba98dba41e18ef47de6c63937340f8eae7cb251f8fbc2e78d70047b64aa15b5` |
+| 10631950 (pre-2023 executable for BOIII/Ezz setups; native table limits) | `66b95eb4667bd5b3b3d230e7bed1d29ccd261d48ca2699f01216c863be24ff44` |
 
 Support for 21201493 is retained specifically for people downpatching for old T7. Future game updates must add profiles while preserving previously supported builds unless the user changes that policy. This is support for these exact executables; unknown hashes and alternative clients remain unsupported. File identity, mapped-image headers, hook signatures and all native patch bytes are checked before initialization proceeds.
 
@@ -36,6 +37,11 @@ Duplicate definitions between selected gameplay mods use the numbered selection 
 | Bots + Nacht/Verruckt Revamped | Community report of working combinations; not independently verified. |
 | Nacht Revamped (3596966808) + TameCoot Ultimis (3543204459) | Streaming, precache and inspected startup fixes were tested in earlier priority binaries in both orders with T7. The dual-build candidate reached round 1 and fired on stock Nacht: Nacht first on 24784313 without T7, and Ultimis first on 21201493 with T7 v3.04. See VERIFICATION.md for exact DLLs and scope, and STREAMING_FIX_REPORT.md for the original diagnosis. |
 | Rogue Run / All Around Enhancement / AA Elite / Ultimate Character / UEM / Zombie Plus combinations | Community reports of crashes or lobby freezes; exact pairs, versions, and causes are not yet established. |
+| T6MOD + Girls' Frontline or Cold War Health Bar (and large stacks containing them) | Known and non-fatal: "UI Error 92073" (88593 in large stacks) appears when a map starts or ends. T6MOD's HUD reads every waypoint objective in the match and fails on another mod's objective that it doesn't handle. Workshop Stack can hide another mod's objectives from T6MOD only when that mod lists them in its `objectives.json`. Girls' Frontline creates its objectives from script, and T6MOD's handler doesn't run in Workshop Stack's scoped environment. A fix is needed in T6MOD; until then, dismiss the dialog to continue. |
+| AAE 4.0.0 + UEM 1.3.4 | They work together, in either order, when both are in the stack you apply after starting BO3. Adding UEM after AAE has already run in the same BO3 session, or switching to UEM first, closes BO3: each mod's runtime refuses edits the other has made. Restart BO3 first. |
+| All-around Enhancement 4.0.0 + Reaper Collection Rebuilt on Shadows of Evil | Fixed in 1.2.6 (tested solo on build 21201493: the match starts); 1.2.5 returns to the lobby with "Server Disconnected - Clientfield Mismatch". Reaper adds Deadshot Daiquiri to Shadows of Evil. On the server, Reaper's Deadshot registers its `deadshot_perk` field; on the client, AAE's client-only `aae_core.csc` claims the Deadshot callback first and registers only its HUD field. The client now declares `deadshot_perk` without a handler, so the match runs, but Reaper's client-side Deadshot effect does not. Solo/host only: a co-op joiner has no local server to copy from. |
+| Basic 18-player Mod + More Team Bots for ZM | Fixed in 1.2.6 (tested solo on Nacht on both Steam builds, both orders); before, the map returned to the lobby with "Clientfield Mismatch". More Team Bots sets `com_maxclients` (8) while the map loads, after Basic 18-player Mod's server scripts registered fields for 18 players, so its client scripts registered 8. The client now declares the other ten players' fields without a handler. More Team Bots' value still applies, so the game has at most 8 players. Solo/host only. **Shadows of Evil still closes BO3 during the intro** with more than four players (bots count): its sword quest has quest fields only for characters 0–3, and the fifth player's lookup (`keeper_quest_state_6` in the log) fails inside BO3. That is the map's own four-player limit; it happens without Workshop Stack too, and only a mod change can fix it. Use a map without per-character quests. |
+| Cold War Health Bar + bot mods (ZM Bots, More Zombie Players) | Known: "Failed to allocate from element pool" a few minutes into a match. Cold War Health Bar builds a health-bar widget for every enemy until BO3's 20,000-element UI pool is full; it does this alone without Workshop Stack too, and more bots and zombies reach the limit sooner. |
 | Other character and weapon replacement mods | Community crash reports; arbitrary compiled scripts and assets are not automatically merged. |
 
 Community reports come from the 26 comments reviewed on September 9, 2026. They are observations, not compatibility guarantees. No comments were answered. Creator support policies remain their own; Workshop Stack does not promise support from other mod authors.
