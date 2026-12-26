@@ -1,11 +1,12 @@
-[h1]BO3 Workshop Stack (Experimental) — 1.2.8[/h1]
+[h1]BO3 Workshop Stack (Experimental) — 1.2.9[/h1]
 Load and manage multiple subscribed Black Ops III Workshop mods from BO3's MODS menu. No separate launcher is needed.
 
 [b]Bugs, feature requests, and setup help: [url=https://github.com/BKPatt/BO3-Workshop-Stack-Issues/issues/new/choose]open a GitHub issue[/url]. Please use GitHub instead of Workshop comments for reports so they can be tracked.[/b]
 [url=https://www.patreon.com/DejaBOOMcya]Optional monthly support on Patreon[/url] helps with development and testing. Reporting bugs and requesting features stay free. Workshop comments remain open for discussion and feedback.
 
-[h2]New in 1.2.8[/h2]
+[h2]New in 1.2.9 & 1.2.8[/h2]
 [list]
+[*][b]1.2.9 hotfix:[/b] fixed [b]"Lua State 'LUI': Out of memory"[/b] when applying mods into the stack or loading character packs + ZM Bots (regression in 1.2.8).
 [*]Round 3–4 "Connection Interrupted" freeze with 18-player, bot and character stacks: server script variable limit raised 4x (130,000 to 524,288 slots).
 [*]All-around Enhancement 4.2.0: weapon left arm hides during perk drinks, and stacked HUD/pause menus no longer lose widgets or freeze.
 [*]Vanilla online Zombies works while Workshop Stack has 0 mods applied or is turned off; expanded network formats activate automatically when a stack is applied.

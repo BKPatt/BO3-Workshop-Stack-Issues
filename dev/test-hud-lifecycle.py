@@ -474,5 +474,59 @@ ui.execute(r'''
     assert(hasUnderscoreInGrid, "'_' was removed from the clickable/controller letter grid")
 ''')
 
+# 6. LUI memory budget regression: 900 untouched stock widgets stay unwrapped, lifecycle initializes once,
+#    and 10 displaced widgets with 1,800 total instantiations add well under 120 KiB (was +11,663 KiB in 1.2.8).
+mem_vm = make_vm()
+refresh_match = re.search(r'refresh_source\s*=\s*"([^"]+)"', hud_header)
+assert refresh_match, 'Failed to extract hud_lifecycle::refresh_source'
+refresh_source = refresh_match.group(1)
+mem_vm.execute('''
+    origStockCtors = {}
+    for i = 1, 900 do
+        local fn = function() return newElem() end
+        origStockCtors[i] = fn
+        CoD["StockWidget" .. i] = { new = fn }
+    end
+    for i = 1, 10 do
+        CoD["DisplacedWidget" .. i] = { new = function() return newElem() end }
+    end
+    collectgarbage("collect")
+''')
+mem_before = mem_vm.eval('collectgarbage("count")')
+mem_vm.execute(hud_source)
+mem_vm.execute('origSyncFn = BO3StackHudLifecycle.syncStockFields')
+for i in range(1, 11):
+    mem_vm.execute(
+        'local reg=rawget(_G,"BO3StackStockWidgetFields") '
+        'if type(reg)~="table" then reg={} rawset(_G,"BO3StackStockWidgetFields",reg) end '
+        f'reg["CoD.DisplacedWidget{i}"]={{"ChildA","ChildB","ChildC"}} '
+        'BO3StackHudLifecycle.syncStockFields()'
+    )
+for _ in range(8):
+    mem_vm.execute(refresh_source)
+mem_vm.execute(hud_source)
+assert mem_vm.eval('BO3StackHudLifecycle.syncStockFields == origSyncFn'), \
+    'Re-executing hud_lifecycle::source replaced lifecycle closures instead of reusing single VM instance'
+mem_vm.execute('''
+    for i = 1, 900 do
+        assert(CoD["StockWidget" .. i].new == origStockCtors[i], "Untouched stock widget constructor was wrapped")
+        CoD["StockWidget" .. i].new()
+        CoD["StockWidget" .. i].new()
+    end
+    for i = 1, 10 do
+        local inst = CoD["DisplacedWidget" .. i].new()
+        assert(inst.ChildA ~= nil and inst.ChildA._alpha == 0, "Displaced widget missing ChildA stub")
+        inst.ChildA:setLeftRight(true, false, 0, 10)
+        inst.ChildA.NestedSubWidget:setAlpha(0.5)
+        assert(inst.ChildA.NestedSubWidget._alpha == 0.5, "Nested inert stub setAlpha failed")
+    end
+''')
+mem_peak = mem_vm.eval('collectgarbage("count")')
+mem_vm.execute('collectgarbage("collect")')
+mem_after_gc = mem_vm.eval('collectgarbage("count")')
+assert (mem_after_gc - mem_before) < 120.0, \
+    f'Excessive LUI memory retained: +{mem_after_gc - mem_before:.1f} KiB (peak +{mem_peak - mem_before:.1f} KiB)'
+
 print('HUD lifecycle: AddHUDWidgets chaining/late-CSC, nil-controller snapshot guard, snapshot fault recovery, '
-      'stock widget child-field gap-filling, StartMenu_Main/UIFrame resilience, and frontend preset key guard passed.')
+      'stock widget child-field gap-filling, StartMenu_Main/UIFrame resilience, frontend preset key guard, '
+      f'and LUI memory budget (+{mem_after_gc - mem_before:.1f} KiB retained) passed.')

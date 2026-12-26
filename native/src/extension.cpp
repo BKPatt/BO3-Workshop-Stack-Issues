@@ -4489,9 +4489,13 @@ void capture_stock_objectives() {
 std::mutex stock_widget_fields_lock;
 std::map<std::string,std::shared_ptr<const std::string>> stock_widget_field_snippets;
 bool register_stock_widget_fields(void* vm,const std::string& path) {
-    if(!provider_lua::ui(path))return false;
+    if(!provider_lua::ui(path) || snapshot_stack().empty())return false;
     const auto stock=provider_lua_sources.stock(path);
     if(!stock)return false;
+    const auto linked=provider_lua_sources.linked(path);
+    const bool displaced_stock=linked && *linked!=stock->digest;
+    const bool map_hud_contract=path.starts_with("ui/uieditor/menus/hud/t7hud_");
+    if(!displaced_stock && !map_hud_contract)return false;
     std::shared_ptr<const std::string> snippet;
     {
         std::lock_guard lock(stock_widget_fields_lock);
@@ -4558,13 +4562,19 @@ int require_hook(void* vm) {
         if(!lua_runtime::execute(base,vm,selection_editor::frontend_source,"bo3_stack/frontend",error))log("UI INSTALL ERROR %s",error.c_str());
         return result;
     }
-    const auto install_hud_lifecycle=[&] {
+    const auto ensure_hud_lifecycle=[&](bool refresh_hooks) {
         const auto selected_mods=snapshot_stack();
         if(selected_mods.empty())return;
         std::string error;
-        if(!lua_runtime::execute(base,vm,hud_lifecycle::source,"bo3_stack/hud_lifecycle",error))
-            log("HUD LIFECYCLE ERROR %s",error.c_str());
+        if((lua_runtime::global(vm,"BO3StackHudLifecycle").type&15)!=5) {
+            if(!lua_runtime::execute(base,vm,hud_lifecycle::source,"bo3_stack/hud_lifecycle",error))
+                log("HUD LIFECYCLE ERROR %s",error.c_str());
+        } else if(refresh_hooks) {
+            if(!lua_runtime::execute(base,vm,hud_lifecycle::refresh_source,"bo3_stack/hud_lifecycle_refresh",error))
+                log("HUD LIFECYCLE REFRESH ERROR %s",error.c_str());
+        }
     };
+    const auto install_hud_lifecycle=[&]{ensure_hud_lifecycle(true);};
     if(path=="ui_mp/t6/hud") {
         // Kept on the loading stack: the modules it requires are its tables.
         auto& loading=lua_loading_modules;
@@ -4652,8 +4662,10 @@ int require_hook(void* vm) {
         fill_stock_tables(vm,path,consumers);
         if(fresh) {
             const bool added_fields=register_stock_widget_fields(vm,path);
-            if(added_fields || path=="ui_mp/t6/zombie/basezombie" || path=="ui/uieditor/menus/startmenu/startmenu_main")
-                install_hud_lifecycle();
+            if(path=="ui_mp/t6/zombie/basezombie" || path=="ui/uieditor/menus/startmenu/startmenu_main")
+                ensure_hud_lifecycle(true);
+            else if(added_fields)
+                ensure_hud_lifecycle(false);
         }
         if(fresh && path==lua_model_registry::module)replay_model_registry(vm);
         if(fresh)link_datasource_aliases(vm);

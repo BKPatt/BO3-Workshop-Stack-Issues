@@ -1853,3 +1853,4 @@ if LUI.createMenu.Lobby and LUI.createMenu.Lobby ~= S.lobbyWrapper then
     end
     LUI.createMenu.Lobby = S.lobbyWrapper
 end
+if type(collectgarbage) == "function" then pcall(collectgarbage, "collect") end

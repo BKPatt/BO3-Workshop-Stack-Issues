@@ -1,6 +1,6 @@
 # Quick start
 
-Version 1.2.8 is available on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3798094543). No separate Workshop Stack launcher or Mod Tools is needed.
+Version 1.2.9 is available on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3798094543). No separate Workshop Stack launcher or Mod Tools is needed.
 
 This update supports Steam builds 24784313, 21201493 (downpatching with old T7), and pre-2023 10631950 (BOIII/Ezz setups). COMPATIBILITY.md lists all three exact executable hashes.
 

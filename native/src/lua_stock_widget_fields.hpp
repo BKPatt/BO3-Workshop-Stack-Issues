@@ -129,8 +129,18 @@ inline FieldMap inspect_widget_fields(std::string_view bytes) {
                 return rk<256?literals[rk]:nullptr;
             };
 
-            for(const auto& i:ch.code) {
+            size_t conditional_until=0;
+            for(size_t pc=0;pc<ch.code.size();++pc) {
+                const auto& i=ch.code[pc];
                 if(i.op==84)continue;
+                if(i.op==28) {
+                    if(i.bx>65535) {
+                        const size_t jmp_target=pc+1+(i.bx-65535);
+                        if(jmp_target<=ch.code.size() && jmp_target>conditional_until)conditional_until=jmp_target;
+                    }
+                    pending_add_tmp.reset();
+                    continue;
+                }
                 if(i.op==25) {
                     literals[i.a]=cstr(i.bx);
                     child_elem[i.a]=false;
@@ -179,7 +189,7 @@ inline FieldMap inspect_widget_fields(std::string_view bytes) {
                     if(creates_elem && i.a!=*self_reg)child_elem[i.a]=true;
                 } else if(i.op==15 || i.op==82 || i.op==16) {
                     const auto* fname=(i.op==16)?crk(i.b):cstr(i.b);
-                    if(i.a==*self_reg && fname && !excluded_property(*fname) &&
+                    if(pc>=conditional_until && i.a==*self_reg && fname && !excluded_property(*fname) &&
                        fname->find('\0')==std::string::npos && (i.c&0x100)==0 && i.c<256 && child_elem[i.c]) {
                         if(fields.size()<512)fields.insert(*fname);
                     }
@@ -221,11 +231,16 @@ inline std::string register_source(const FieldMap& fields) {
     if(fields.empty())return {};
     std::string out="local reg=rawget(_G,'BO3StackStockWidgetFields')\n"
         "if type(reg)~='table' then reg={} rawset(_G,'BO3StackStockWidgetFields',reg) end\n";
+    out+="local function add(target, list)\n"
+        " local t=reg[target] if type(t)~='table' then t={} reg[target]=t end\n"
+        " local seen={} for i=1,#t do seen[t[i]]=true end\n"
+        " for i=1,#list do local f=list[i] if not seen[f] then seen[f]=true t[#t+1]=f end end\n"
+        "end\n";
     for(const auto& [target,names]:fields) {
         if(names.empty())continue;
-        out+="do local t=reg["+quote_lua(target)+"] if type(t)~='table' then t={} reg["+quote_lua(target)+"]=t end ";
-        for(const auto& field:names)out+="t[#t+1]="+quote_lua(field)+" ";
-        out+="end\n";
+        out+="add("+quote_lua(target)+",{";
+        for(const auto& field:names)out+=quote_lua(field)+",";
+        out+="})\n";
     }
     out+="local s=rawget(_G,'BO3StackHudLifecycle')\n"
         "if type(s)=='table' and type(s.syncStockFields)=='function' then s.syncStockFields() end\n";

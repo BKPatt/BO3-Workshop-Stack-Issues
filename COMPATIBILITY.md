@@ -1,6 +1,6 @@
 # Compatibility and reporting
 
-Version 1.2.8, published December 26, 2026, supports Steam builds 24784313, 21201493, and pre-2023 10631950. See VERIFICATION.md for exact binaries and checks.
+Version 1.2.9, published December 26, 2026, supports Steam builds 24784313, 21201493, and pre-2023 10631950. See VERIFICATION.md for exact binaries and checks.
 
 ## Game builds and downpatching
 

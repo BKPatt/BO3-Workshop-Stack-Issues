@@ -523,13 +523,23 @@ int main(int argc,char** argv) {
                 for(const auto& text:cconsts){out+=char(4);word(out,static_cast<uint32_t>(text.size()+1));word(out,0);out+=text;out+=char(0);}
                 word(out,1);word(out,0);word(out,0);
             };
-            // Child 0: CoD.fe_RightContainerWithoutRightBoxes.new(menu, controller) -> self in reg 2; attaches RJoystickbtn (reg 3), sets id & clipsPerState (excluded).
-            append_child(2,{"LUI","UIElement","new","addElement","RJoystickbtn","id","clipsPerState","default"},{
+            auto jmp_forward=[](unsigned delta)->uint32_t {
+                const unsigned bx=65535u+delta;
+                return (28u<<25)|((bx&0x1ffffu)<<8);
+            };
+            // Child 0: CoD.fe_RightContainerWithoutRightBoxes.new(menu, controller) -> self in reg 2;
+            // attaches RJoystickbtn (reg 3) unconditionally, skips SplitscreenBanner inside a forward JMP,
+            // and sets id & clipsPerState (excluded).
+            append_child(2,{"LUI","UIElement","new","addElement","RJoystickbtn","id","clipsPerState","default","SplitscreenBanner"},{
                 instruction(6,2,0,0),instruction(0,2,2,1),instruction(0,2,2,2),instruction(2,2,1,2),
                 instruction(15,2,5,256|7), // self.id = "default" (excluded)
+                jmp_forward(8), // conditional forward jump over 8 instructions
+                instruction(6,3,0,0),instruction(0,3,3,1),instruction(0,3,3,2),instruction(2,3,1,2),
+                instruction(8,4,2,256|3),instruction(7,6,3,0),instruction(2,4,3,1),
+                instruction(15,2,8,3), // self.SplitscreenBanner = reg3 (conditional -> excluded!)
                 instruction(6,3,0,0),instruction(0,3,3,1),instruction(0,3,3,2),instruction(2,3,1,2),
                 instruction(8,4,2,256|3),instruction(7,6,3,0),instruction(2,4,3,1), // self:addElement(reg3)
-                instruction(15,2,4,3), // self.RJoystickbtn = reg3
+                instruction(15,2,4,3), // self.RJoystickbtn = reg3 (unconditional -> included!)
                 instruction(52,7,0,1),instruction(15,2,6,7), // self.clipsPerState = {} (excluded)
                 instruction(9,2,2,0)
             });

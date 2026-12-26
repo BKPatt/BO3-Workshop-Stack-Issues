@@ -3,7 +3,7 @@
 #include <string>
 #include <cstdio>
 namespace stack_status {
-inline constexpr const char* version="1.2.8";
+inline constexpr const char* version="1.2.9";
 inline std::wstring name(const wchar_t* state,DWORD pid) {
     return std::wstring(L"Local\\BO3WorkshopStack_")+state+L"_"+std::to_wstring(pid);
 }

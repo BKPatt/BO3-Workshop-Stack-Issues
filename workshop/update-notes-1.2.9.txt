@@ -1,0 +1,5 @@
+Workshop Stack 1.2.9 (Hotfix)
+
+- Fixed "Lua State 'LUI': Out of memory" fatal errors when applying mods into the stack or loading character pack mods with ZM Bots (regression introduced in 1.2.8). Stock widget child-field registration now runs only on mod-replaced widgets and active map HUDs instead of every stock UI widget, BO3StackHudLifecycle initializes once per LUI VM instead of recompiling across UI module loads, and missing child stubs use shared pure-Lua tables rather than LUIElement allocations.
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

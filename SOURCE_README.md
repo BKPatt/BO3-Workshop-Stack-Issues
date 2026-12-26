@@ -1,8 +1,8 @@
 # BO3 Workshop Stack — experimental Workshop mod
 
-**Version 1.2.8 — December 26, 2026:** expands the server script-variable pool 4× (130,000 → 524,288 slots) to fix Round 3–4 "Connection Interrupted" freezes in large 18-player/bot/character stacks, preserves near-image weapon pointer tables so All-around Enhancement 4.2.0 hides the weapon's left arm during perk drinks, stabilizes stacked AAE HUDs and pause menus, reconciles clientfield bit widths across all eight sets on local servers, restores vanilla online wire formats while zero mods are applied, and adds pre-2023 Steam build 10631950 support alongside builds 24784313 and 21201493. See CHANGELOG.md and VERIFICATION.md for exact validation.
+**Version 1.2.9 — December 26, 2026:** fixes the `"Lua State 'LUI': Out of memory"` regression introduced in 1.2.8 when applying mods into the stack or loading character packs with ZM Bots, while keeping all 1.2.8 fixes (4× server script-variable pool 130,000 → 524,288 slots, All-around Enhancement 4.2.0 left-arm perk drink hide + stacked HUD/pause stability, full 8-set local clientfield bit-width reconciliation, vanilla online wire formats while zero mods are applied, and pre-2023 Steam build 10631950 support alongside builds 24784313 and 21201493). See CHANGELOG.md and VERIFICATION.md for exact validation.
 
-Version 1.2.8 is published on the existing [Steam Workshop item](https://steamcommunity.com/sharedfiles/filedetails/?id=3798094543). Its DLL SHA-256 is `98b50452b9ba1f5a92cf0b33db6b07393f1aaf4a439207aade199769db407177`. Steam confirmed the upload, and the public description and change notes were verified.
+Version 1.2.9 is published on the existing [Steam Workshop item](https://steamcommunity.com/sharedfiles/filedetails/?id=3798094543). Its DLL SHA-256 is `c4ad4aa614954d393abe0e41d97e448b7e875ceea2071e87d02c8812f96ac899`. Steam confirmed the upload, and the public description and change notes were verified.
 
 Select multiple installed Steam Workshop mods through BO3's existing **MODS** menu. The extension retains the selections, loads their fastfiles together, and keeps Workshop maps available through the normal map selector.
 
