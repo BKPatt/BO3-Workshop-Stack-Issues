@@ -13,48 +13,63 @@
 #include <cstring>
 #include <vector>
 
-// Server GSC script-variable pool expansion (GitHub #49, #52).
+// Server & Client GSC/CSC script-variable pool expansion (GitHub #49, #52, #55).
 //
 // Retail BlackOps3.exe allocates gScrVarGlob[0].scriptVariables (server VM,
 // instance 0) with 130,000 (0x1fbd0) 64-byte ScrVar records (~7.93 MiB in
-// PMem). Combining an 18-player lobby, 17 tactical/ZM bots and a large
-// character table exhausts all 130,000 server variables by Round 3-4, after
-// which AllocVariable / Scr_AllocArray enter Scr_TerminalError ->
-// VM_RecoverFromError (which clears block_execution at 0x12ee14e when
-// developer == 0) and wedge the server thread in an infinite setjmp/longjmp
-// loop ("Connection Interrupted" -> EXE_ERR_SERVER_TIMEOUT).
+// PMem) and gScrVarGlob[1].scriptVariables (client VM, instance 1) with
+// 65,000 (0xfde8) records (~3.97 MiB in PMem). Combining an 18-player lobby,
+// 17 tactical/ZM bots, a large character table and heavy Zombie Blood / custom
+// scripts exhausts 130,000 (and even 524,288 on leaked per-frame arrays)
+// server variables, after which AllocVariable / Scr_AllocArray enter
+// Scr_TerminalError -> VM_RecoverFromError (which clears block_execution at
+// 0x12ee14e when developer == 0) and wedge the server thread.
 //
-// Every ScrVar index field (free, nextSibling, prevSibling, parentId, hashNext)
-// is already 32-bit and nameIndex is 64-bit. Variable-ID references on objects
-// encode nameIndex = 0x20000 + varId, below the two reserved VM thread/notify
-// sentinels MAX_VARS + 0x20000 and MAX_VARS + 0x20001. Expanding server
-// MAX_VARS 4x from 0x1fbd0 (130,000) to 0x80000 (524,288) places varId keys in
-// [0x20001 .. 0x9ffff] (above SL_GetString [1 .. 0x1ffff]) and shifts the two
-// server sentinels from 0x3fbd0/0x3fbd1 to 0xa0000/0xa0001 across all 12 VM
-// sentinel sites, updates Scr_InitVariables and all 5 VM scan/cleanup/savegame
-// loop bounds, and redirects Scr_DumpScriptThreads' stack bitmap ([rsp+0x250],
-// originally 0x3f7c bytes = 130,016 bits) to a 0x10040-byte near allocation.
-// Startup Scr_AllocVariables (0x12df251) and client instance 1 (0xfde8) stay
-// untouched so zero PMem is consumed.
+// Every ScrVar index field (firstChild, lastChild, free, nextSibling,
+// prevSibling, parentId, hashNext) is already a full 32-bit uint32_t and
+// nameIndex is 64-bit (Scr_InitVariables 0x12df42f uses 64-bit `shl r8, 6`).
+// Variable-ID references on objects encode nameIndex = 0x20000 + varId, below
+// the two reserved VM thread/notify sentinels MAX_VARS + 0x20000 and
+// MAX_VARS + 0x20001:
+//  - Server (instance 0): expanded 32x from 0x1fbd0 (130,000) to 0x400000
+//    (4,194,304 slots = 256 MiB VirtualAlloc), placing server varId keys in
+//    [0x20001 .. 0x41ffff] and shifting server sentinels 0x3fbd0/0x3fbd1 ->
+//    0x420000/0x420001 across all 12 VM sentinel sites, Scr_InitVariables,
+//    and all 5 VM scan/cleanup/savegame loop bounds.
+//  - Client (instance 1): expanded preventatively ~4x from 0xfde8 (65,000) to
+//    0x40000 (262,144 slots = 16 MiB VirtualAlloc), shifting client sentinels
+//    0x2fde8/0x2fde9 -> 0x60000/0x60001 across all 18 paired client immediate
+//    sites inside the exact same 22 guarded instruction windows.
+//  - Scr_DumpScriptThreads' stack bitmap ([rsp+0x250], originally 0x3f7c bytes
+//    = 130,016 bits, shared by instance 0 and instance 1) is redirected to a
+//    0x80040-byte near allocation zeroed by edx = 0x2000 iterations.
+// Startup Scr_AllocVariables (0x12df251 / 0x12df256) stays untouched so zero
+// additional PMem is consumed.
 namespace scrvar_expansion {
 
 inline constexpr uint32_t original_slots = 0x1fbd0u;
-inline constexpr uint32_t expanded_slots = 0x80000u;
-inline constexpr uint32_t client_slots = 0xfde8u;
+inline constexpr uint32_t expanded_slots = 0x400000u;
+inline constexpr uint32_t client_original_slots = 0xfde8u;
+inline constexpr uint32_t client_slots = client_original_slots;
+inline constexpr uint32_t client_expanded_slots = 0x40000u;
 inline constexpr size_t slot_size = 64;
 inline constexpr size_t original_pool_bytes = size_t{original_slots} * slot_size;
 inline constexpr size_t pool_bytes = size_t{expanded_slots} * slot_size;
+inline constexpr size_t client_original_pool_bytes = size_t{client_original_slots} * slot_size;
+inline constexpr size_t client_pool_bytes = size_t{client_expanded_slots} * slot_size;
 
 // Scr_DumpScriptThreads (0x12dba10) zeros edx * 0x40 bytes in its loop
 // (0x12dba50..0x12dba76) plus an unrolled 0x3c-byte tail (0x12dba78..0x12dba95).
-// Setting edx = 0x400 zeros 0x10000 + 0x3c = 0x1003c bytes (>= 524,288 bits).
-inline constexpr uint32_t bitmap_loop_iters = 0x400u;
+// Setting edx = 0x2000 zeros 0x80000 + 0x3c = 0x8003c bytes (>= 4,194,304 bits
+// for server and >= 262,144 bits for client).
+inline constexpr uint32_t bitmap_loop_iters = 0x2000u;
 inline constexpr size_t bitmap_bytes_per_iter = 0x40;
 inline constexpr size_t bitmap_tail_bytes = 0x3c;
 inline constexpr size_t bitmap_zeroed_bytes = size_t{bitmap_loop_iters} * bitmap_bytes_per_iter + bitmap_tail_bytes;
-inline constexpr size_t bitmap_bytes = 0x10040;
+inline constexpr size_t bitmap_bytes = 0x80040;
 static_assert(size_t{bitmap_loop_iters} * bitmap_bytes_per_iter == expanded_slots / 8);
 static_assert(bitmap_zeroed_bytes >= expanded_slots / 8 && bitmap_zeroed_bytes <= bitmap_bytes);
+static_assert(bitmap_zeroed_bytes >= client_expanded_slots / 8);
 
 inline constexpr size_t hash_buckets = 0x10000;
 inline constexpr uint32_t var_free = 0x1bu;
@@ -63,8 +78,14 @@ inline constexpr uint64_t old_sentinel_0 = original_slots + key_var_base;
 inline constexpr uint64_t old_sentinel_1 = original_slots + key_var_base + 1;
 inline constexpr uint64_t new_sentinel_0 = expanded_slots + key_var_base;
 inline constexpr uint64_t new_sentinel_1 = expanded_slots + key_var_base + 1;
+inline constexpr uint64_t client_old_sentinel_0 = client_original_slots + key_var_base;
+inline constexpr uint64_t client_old_sentinel_1 = client_original_slots + key_var_base + 1;
+inline constexpr uint64_t client_new_sentinel_0 = client_expanded_slots + key_var_base;
+inline constexpr uint64_t client_new_sentinel_1 = client_expanded_slots + key_var_base + 1;
 static_assert(old_sentinel_0 == 0x3fbd0ull && old_sentinel_1 == 0x3fbd1ull);
-static_assert(new_sentinel_0 == 0xa0000ull && new_sentinel_1 == 0xa0001ull);
+static_assert(new_sentinel_0 == 0x420000ull && new_sentinel_1 == 0x420001ull);
+static_assert(client_old_sentinel_0 == 0x2fde8ull && client_old_sentinel_1 == 0x2fde9ull);
+static_assert(client_new_sentinel_0 == 0x60000ull && client_new_sentinel_1 == 0x60001ull);
 
 struct RvaSpan {
     uint32_t begin, end;
@@ -98,12 +119,12 @@ inline constexpr uint32_t vm_code_begin_rva = protected_code_rvas.front().begin;
 inline constexpr uint32_t vm_code_end_rva = protected_code_rvas.back().end;
 
 struct ScrVar {
-    uint64_t value{};        // +0x00
+    uint64_t value{};        // +0x00 (low 32: firstChild on containers 0x11..0x1a; high 32: lastChild)
     uint32_t type{};         // +0x08 (0 on slot 0 head; 0x1b = VAR_FREE on free slots)
     uint32_t pad_0c{};       // +0x0c
     uint32_t flags{};        // +0x10 (bits 0..2: keyType; bits 8..31: 24-bit refCount)
     uint32_t pad_14{};       // +0x14
-    uint32_t free{};         // +0x18 (next free index when VAR_FREE, or head on slot 0)
+    uint32_t free{};         // +0x18 (next free index when VAR_FREE, head on slot 0, or arraySize on VAR_ARRAY)
     uint32_t pad_1c{};       // +0x1c
     uint64_t pad_20{};       // +0x20
     uint64_t name_index{};   // +0x28 (64-bit child lookup key)
@@ -124,14 +145,16 @@ static_assert(offsetof(ScrVar, hash_next) == 0x3c);
 
 // Verified directly against the unpacked .text and PE section tables of both
 // supported Steam executables (24784313 and 21201493): .data starts at RVA
-// 0x3252000 on both builds, and every GSC VM global reference (0x12de2b5,
+// 0x3252000 on both builds, and every GSC/CSC VM global reference (0x12de2b5,
 // 0x12df40a, 0x12ea50f, 0x12ea51b, 0x12ed404; cf. game_build.hpp script_vm
 // 0x5124840 and script_position 0x513dd30) encodes the exact same RVAs on both
-// builds. Note that gScrVarGlob[0].scriptNameSearchHashList (+0x00, stride
-// 0x100) is a uint32_t* pointer to the 65,536-bucket array, just as
-// gScrVarGlob[0].scriptVariables (+0x80, stride 0x100) is a ScrVar* pointer.
+// builds. gScrVarGlob[instance] has stride 0x100:
+//  - gScrVarGlob[0] (server): hashList at 0x5124500, scriptVariables at 0x5124580
+//  - gScrVarGlob[1] (client): hashList at 0x5124600, scriptVariables at 0x5124680
 inline constexpr uint32_t hash_list_rva(bool /*legacy*/ = false) noexcept { return 0x5124500u; }
 inline constexpr uint32_t variables_ptr_rva(bool /*legacy*/ = false) noexcept { return 0x5124580u; }
+inline constexpr uint32_t client_hash_list_rva(bool /*legacy*/ = false) noexcept { return 0x5124600u; }
+inline constexpr uint32_t client_variables_ptr_rva(bool /*legacy*/ = false) noexcept { return 0x5124680u; }
 inline constexpr uint32_t developer_rva(bool /*legacy*/ = false) noexcept { return 0x5124708u; }
 inline constexpr uint32_t error_message_rva(bool /*legacy*/ = false) noexcept { return 0x5124710u; }
 inline constexpr uint32_t block_execution_rva(bool /*legacy*/ = false) noexcept { return 0x512486bu; }
@@ -148,7 +171,7 @@ inline constexpr char terminal_error_entry[] =
 inline constexpr size_t terminal_error_entry_size = sizeof(terminal_error_entry) - 1;
 static_assert(init_variables_entry_size == 15 && terminal_error_entry_size == 15);
 
-// All 18 patched 0x1fbd0 -> 0x80000 immediate sites (ascending RVA):
+// All 18 patched server 0x1fbd0 -> 0x400000 immediate sites (ascending RVA):
 //  - 1 pool initializer: 0x12df403 (Scr_InitVariables; 0x12df251 PMem_Alloc skipped)
 //  - 5 VM loops:         0x12d5355, 0x12d5f7a, 0x12daaca, 0x12dac02, 0x12dbab2
 //  - 12 VM sentinels:    0x12d3685, 0x12d3708, 0x12d3e24, 0x12d4713, 0x12db81c,
@@ -158,6 +181,19 @@ inline constexpr std::array<uint32_t, 18> immediate_sites{{
     0x12d3685u, 0x12d3708u, 0x12d3e24u, 0x12d4713u, 0x12d5355u, 0x12d5f7au,
     0x12daacau, 0x12dac02u, 0x12db81cu, 0x12dbab2u, 0x12df403u, 0x12ea0f8u,
     0x12ec557u, 0x12ed6fcu, 0x12ed7edu, 0x12eda95u, 0x12eeab7u, 0x12eeb80u,
+}};
+
+// All 18 paired client 0xfde8 -> 0x40000 immediate sites (ascending RVA;
+// 0x12df256 in Scr_AllocVariables is skipped so zero PMem is consumed):
+//  - 1 pool initializer: 0x12df419 (Scr_InitVariables)
+//  - 5 VM loops:         0x12d535d, 0x12d5fb3, 0x12daac2, 0x12dac0a, 0x12dbaa9
+//  - 12 VM sentinels:    0x12d367f, 0x12d3702, 0x12d3e1e, 0x12d470d, 0x12db821,
+//                        0x12ea0f2, 0x12ec567, 0x12ed6f6, 0x12ed7e8, 0x12eda8f,
+//                        0x12eeab1, 0x12eeb7a
+inline constexpr std::array<uint32_t, 18> client_immediate_sites{{
+    0x12d367fu, 0x12d3702u, 0x12d3e1eu, 0x12d470du, 0x12d535du, 0x12d5fb3u,
+    0x12daac2u, 0x12dac0au, 0x12db821u, 0x12dbaa9u, 0x12df419u, 0x12ea0f2u,
+    0x12ec567u, 0x12ed6f6u, 0x12ed7e8u, 0x12eda8fu, 0x12eeab1u, 0x12eeb7au,
 }};
 
 struct BitmapLeaSite {
@@ -174,45 +210,46 @@ inline constexpr std::array<BitmapLeaSite, 3> bitmap_lea_sites{{
 }};
 inline constexpr uint32_t bitmap_count_rva = 0x12dba42u;
 inline constexpr std::array<unsigned char, 5> bitmap_count_original{0xba, 0xfd, 0x00, 0x00, 0x00};
-inline constexpr std::array<unsigned char, 5> bitmap_count_replacement{0xba, 0x00, 0x04, 0x00, 0x00};
+inline constexpr std::array<unsigned char, 5> bitmap_count_replacement{0xba, 0x00, 0x20, 0x00, 0x00};
 
-inline constexpr size_t edit_count = immediate_sites.size() + bitmap_lea_sites.size() + 1;
-static_assert(edit_count == 22);
+inline constexpr size_t edit_count =
+    immediate_sites.size() + client_immediate_sites.size() + bitmap_lea_sites.size() + 1;
+static_assert(edit_count == 40);
 
 namespace profile {
 struct Guard {
     uint32_t rva, size, offset;
 };
 // Generated from the pinned unpacked Steam executables (24784313 and 21201493):
-// instruction-aligned windows enclosing all 22 patched sites, the complete
+// instruction-aligned windows enclosing all 40 patched sites, the complete
 // Scr_DumpScriptThreads zeroing loop/tail, AllocVariable's head (refusing if a
 // foreign ScrVar detour already owns 0x12d9a80), FindVariableIndexInternal
 // (0x12de2b0..0x12de306, verifying the hash formula and 0x5124500 global), and
 // Scr_InitVariables' body after its 15-byte MinHook entry prologue
 // (0x12df3ef..0x12df4b9, verifying 0x5124580 and free-list initialization).
 inline constexpr std::array<Guard, 22> guards_24784313{{
-    {0x12d3671u, 52u, 0u},    // sentinel_12d3685
-    {0x12d36f4u, 55u, 52u},   // sentinel_12d3708
-    {0x12d3e10u, 55u, 107u},  // sentinel_12d3e24
-    {0x12d4702u, 54u, 162u},  // sentinel_12d4713
-    {0x12d5341u, 67u, 216u},  // loop_12d5355
-    {0x12d5f73u, 96u, 283u},  // loop_12d5f7a
+    {0x12d3671u, 52u, 0u},    // sentinel_12d3685 (+ client 12d367f)
+    {0x12d36f4u, 55u, 52u},   // sentinel_12d3708 (+ client 12d3702)
+    {0x12d3e10u, 55u, 107u},  // sentinel_12d3e24 (+ client 12d3e1e)
+    {0x12d4702u, 54u, 162u},  // sentinel_12d4713 (+ client 12d470d)
+    {0x12d5341u, 67u, 216u},  // loop_12d5355 (+ client 12d535d)
+    {0x12d5f73u, 96u, 283u},  // loop_12d5f7a (+ client 12d5fb3)
     {0x12d9a80u, 62u, 379u},  // alloc_variable_head
-    {0x12daab0u, 43u, 441u},  // loop_12daaca
-    {0x12dabf0u, 41u, 484u},  // loop_12dac02
-    {0x12db80du, 74u, 525u},  // sentinel_12db81c
-    {0x12dba20u, 179u, 599u}, // dump_threads_head_zero_and_bound
+    {0x12daab0u, 43u, 441u},  // loop_12daaca (+ client 12daac2)
+    {0x12dabf0u, 41u, 484u},  // loop_12dac02 (+ client 12dac0a)
+    {0x12db80du, 74u, 525u},  // sentinel_12db81c (+ client 12db821)
+    {0x12dba20u, 179u, 599u}, // dump_threads_head_zero_and_bound (+ client 12dbaa9)
     {0x12dbbc3u, 70u, 778u},  // dump_threads_bitmap_ref1
     {0x12dbe50u, 52u, 848u},  // dump_threads_bitmap_ref2
     {0x12de2b0u, 86u, 900u},  // find_variable_index_internal
-    {0x12df3efu, 202u, 986u}, // init_variables_body
-    {0x12ea0e0u, 65u, 1188u}, // sentinel_12ea0f8
-    {0x12ec549u, 65u, 1253u}, // sentinel_12ec557
-    {0x12ed6eau, 59u, 1318u}, // sentinel_12ed6fc
-    {0x12ed7d9u, 65u, 1377u}, // sentinel_12ed7ed
-    {0x12eda84u, 47u, 1442u}, // sentinel_12eda95
-    {0x12eeaa3u, 48u, 1489u}, // sentinel_12eeab7
-    {0x12eeb72u, 59u, 1537u}, // sentinel_12eeb80
+    {0x12df3efu, 202u, 986u}, // init_variables_body (+ client 12df419)
+    {0x12ea0e0u, 65u, 1188u}, // sentinel_12ea0f8 (+ client 12ea0f2)
+    {0x12ec549u, 65u, 1253u}, // sentinel_12ec557 (+ client 12ec567)
+    {0x12ed6eau, 59u, 1318u}, // sentinel_12ed6fc (+ client 12ed6f6)
+    {0x12ed7d9u, 65u, 1377u}, // sentinel_12ed7ed (+ client 12ed7e8)
+    {0x12eda84u, 47u, 1442u}, // sentinel_12eda95 (+ client 12eda8f)
+    {0x12eeaa3u, 48u, 1489u}, // sentinel_12eeab7 (+ client 12eeab1)
+    {0x12eeb72u, 59u, 1537u}, // sentinel_12eeb80 (+ client 12eeb7a)
 }};
 inline constexpr std::array<Guard, 22> guards_21201493 = guards_24784313;
 static_assert([] {
@@ -368,6 +405,67 @@ inline constexpr std::array<unsigned char, 1596> guard_bytes_21201493{{
     0xd5,0xc7,0x44,0x24,0x48,0x0f,0x00,0x00,0x00,0x44,0x0f,0x44,0xc1,0x8b,0xce,0x49,0x89,0x04,0x24,0x41,0x81,0xc0,0x01,0x00,
     0x02,0x00,0x4c,0x89,0x64,0x24,0x40,0xe8,0x13,0x0c,0xff,0xff,
 }};
+
+constexpr bool verify_edits_against_guards(const std::array<Guard, 22>& guards,
+                                           const std::array<unsigned char, 1596>& bytes) noexcept {
+    auto match_range = [&](uint32_t rva, const unsigned char* expected, size_t len) noexcept {
+        for (const auto& g : guards) {
+            if (rva >= g.rva && rva + len <= g.rva + g.size) {
+                const size_t base_off = g.offset + (rva - g.rva);
+                for (size_t i = 0; i < len; ++i) {
+                    if (bytes[base_off + i] != expected[i]) return false;
+                }
+                return true;
+            }
+        }
+        return false;
+    };
+    const std::array<unsigned char, 4> srv_imm{
+        static_cast<unsigned char>(original_slots & 0xffu),
+        static_cast<unsigned char>((original_slots >> 8) & 0xffu),
+        static_cast<unsigned char>((original_slots >> 16) & 0xffu),
+        static_cast<unsigned char>((original_slots >> 24) & 0xffu),
+    };
+    const std::array<unsigned char, 4> cli_imm{
+        static_cast<unsigned char>(client_original_slots & 0xffu),
+        static_cast<unsigned char>((client_original_slots >> 8) & 0xffu),
+        static_cast<unsigned char>((client_original_slots >> 16) & 0xffu),
+        static_cast<unsigned char>((client_original_slots >> 24) & 0xffu),
+    };
+    for (const uint32_t rva : immediate_sites) {
+        if (!match_range(rva, srv_imm.data(), srv_imm.size())) return false;
+    }
+    for (const uint32_t rva : client_immediate_sites) {
+        if (!match_range(rva, cli_imm.data(), cli_imm.size())) return false;
+    }
+    for (const auto& site : bitmap_lea_sites) {
+        if (!match_range(site.rva, site.original.data(), site.original.size())) return false;
+    }
+    if (!match_range(bitmap_count_rva, bitmap_count_original.data(), bitmap_count_original.size())) {
+        return false;
+    }
+
+    struct Span {
+        uint32_t begin, end;
+    };
+    std::array<Span, edit_count> spans{};
+    size_t idx = 0;
+    for (const uint32_t rva : immediate_sites) spans[idx++] = {rva, rva + 4u};
+    for (const uint32_t rva : client_immediate_sites) spans[idx++] = {rva, rva + 4u};
+    for (const auto& site : bitmap_lea_sites) spans[idx++] = {site.rva, site.rva + 8u};
+    spans[idx++] = {bitmap_count_rva, bitmap_count_rva + 5u};
+    for (size_t i = 0; i < spans.size(); ++i) {
+        for (size_t j = i + 1; j < spans.size(); ++j) {
+            if (spans[i].begin < spans[j].end && spans[j].begin < spans[i].end) return false;
+        }
+    }
+    return true;
+}
+
+static_assert(verify_edits_against_guards(guards_24784313, guard_bytes_24784313),
+              "All 40 server/client/bitmap ScrVar edits must match guard_bytes_24784313");
+static_assert(verify_edits_against_guards(guards_21201493, guard_bytes_21201493),
+              "All 40 server/client/bitmap ScrVar edits must match guard_bytes_21201493");
 } // namespace profile
 
 // Exact FindVariableIndexInternal (0x12de2b0) bucket hash:
@@ -391,22 +489,23 @@ inline uint32_t find_variable_index(const ScrVar* pool, const uint32_t* hash_lis
     return 0;
 }
 
-// Validates a native 130,000-slot ScrVar pool before migration: slot 0 must be
-// the free-list sentinel (type 0 or VAR_FREE) and the free list must stay
-// strictly inside [1 .. original_slots - 1], have type == VAR_FREE on every
-// node, and be acyclic.
+// Validates a native ScrVar pool (server 130,000-slot or client 65,000-slot)
+// before migration: slot 0 must be the free-list sentinel (type 0 or VAR_FREE)
+// and the free list must stay strictly inside [1 .. orig_slots - 1], have
+// type == VAR_FREE on every node, and be acyclic.
 inline bool valid_native_pool(const ScrVar* native_pool,
                               uint32_t* out_free_tail = nullptr,
-                              uint32_t* out_free_count = nullptr) noexcept {
-    if (!native_pool) return false;
+                              uint32_t* out_free_count = nullptr,
+                              uint32_t orig_slots = original_slots) noexcept {
+    if (!native_pool || orig_slots < 2) return false;
     if (native_pool[0].type != 0 && native_pool[0].type != var_free) return false;
-    if (native_pool[0].free >= original_slots) return false;
+    if (native_pool[0].free >= orig_slots) return false;
 
     uint32_t cur = native_pool[0].free;
     uint32_t tail = 0;
     uint32_t count = 0;
     while (cur != 0) {
-        if (cur >= original_slots || count >= original_slots - 1) return false;
+        if (cur >= orig_slots || count >= orig_slots - 1) return false;
         if (native_pool[cur].type != var_free) return false;
         tail = cur;
         cur = native_pool[cur].free;
@@ -417,44 +516,66 @@ inline bool valid_native_pool(const ScrVar* native_pool,
     return true;
 }
 
-// Pure, testable pool migration from a 130,000-slot native pool into an
-// owned 524,288-slot expanded pool:
-//  1. Validates native_pool and copies slots [0 .. original_slots - 1].
-//  2. Initializes [original_slots .. expanded_slots - 1] as VAR_FREE (0x1b)
-//     linked sequentially and splices them either at the head of pool[0].free
+// Initializes an expanded ScrVar pool as a clean sequential free list
+// [0 -> 1 -> ... -> exp_slots - 1 -> 0] matching Scr_InitVariables.
+inline void init_fresh_free_list(ScrVar* pool, uint32_t exp_slots) noexcept {
+    if (!pool || exp_slots == 0) return;
+    std::memset(pool, 0, size_t{exp_slots} * sizeof(ScrVar));
+    pool[0].type = 0;
+    pool[0].free = (exp_slots > 1) ? 1u : 0u;
+    for (uint32_t i = 1; i < exp_slots; ++i) {
+        pool[i].type = var_free;
+        pool[i].free = (i + 1 < exp_slots) ? (i + 1) : 0u;
+    }
+}
+
+// Pure, testable pool migration from an orig_slots native pool into an owned
+// exp_slots expanded pool (server 0x1fbd0 -> 0x400000 or client 0xfde8 -> 0x40000):
+//  1. Validates native_pool and copies slots [0 .. orig_slots - 1].
+//  2. Initializes [orig_slots .. exp_slots - 1] as VAR_FREE (0x1b) linked
+//     sequentially and splices them either at the head of pool[0].free
 //     (extended_first == true, or empty native free list) or at the tail of
 //     the native free list (extended_first == false).
-//  3. Remaps any live sentinel nameIndex 0x3fbd0 -> 0xa0000 and
-//     0x3fbd1 -> 0xa0001 across [1 .. original_slots - 1], updating
+//  3. Remaps any live sentinel nameIndex (orig_slots + 0x20000/+1) ->
+//     (exp_slots + 0x20000/+1) across [1 .. orig_slots - 1], updating
 //     hash_list[(parentId * 0x65 + nameIndex) & 0xffff] chains in place.
 inline bool migrate_pool(ScrVar* pool, const ScrVar* native_pool, uint32_t* hash_list,
                          bool extended_first = false,
-                         size_t* out_remapped_sentinels = nullptr) noexcept {
-    if (!pool || !native_pool || pool == native_pool) return false;
+                         size_t* out_remapped_sentinels = nullptr,
+                         uint32_t orig_slots = original_slots,
+                         uint32_t exp_slots = expanded_slots) noexcept {
+    if (!pool || !native_pool || pool == native_pool || orig_slots < 2 || exp_slots <= orig_slots) {
+        return false;
+    }
     uint32_t free_tail = 0;
-    if (!valid_native_pool(native_pool, &free_tail)) return false;
+    if (!valid_native_pool(native_pool, &free_tail, nullptr, orig_slots)) return false;
 
-    std::memcpy(pool, native_pool, original_pool_bytes);
-    std::memset(pool + original_slots, 0, (expanded_slots - original_slots) * sizeof(ScrVar));
-    for (uint32_t i = original_slots; i < expanded_slots; ++i) {
+    std::memcpy(pool, native_pool, size_t{orig_slots} * sizeof(ScrVar));
+    std::memset(pool + orig_slots, 0, size_t{exp_slots - orig_slots} * sizeof(ScrVar));
+    for (uint32_t i = orig_slots; i < exp_slots; ++i) {
         pool[i].type = var_free;
-        pool[i].free = (i + 1 < expanded_slots) ? (i + 1) : 0u;
+        pool[i].free = (i + 1 < exp_slots) ? (i + 1) : 0u;
     }
 
     if (extended_first || free_tail == 0) {
-        pool[expanded_slots - 1].free = pool[0].free;
-        pool[0].free = original_slots;
+        pool[exp_slots - 1].free = pool[0].free;
+        pool[0].free = orig_slots;
     } else {
-        pool[free_tail].free = original_slots;
-        pool[expanded_slots - 1].free = 0u;
+        pool[free_tail].free = orig_slots;
+        pool[exp_slots - 1].free = 0u;
     }
 
+    const uint64_t old_s0 = uint64_t{orig_slots} + key_var_base;
+    const uint64_t old_s1 = old_s0 + 1;
+    const uint64_t new_s0 = uint64_t{exp_slots} + key_var_base;
+    const uint64_t new_s1 = new_s0 + 1;
+
     size_t remapped = 0;
-    for (uint32_t i = 1; i < original_slots; ++i) {
+    for (uint32_t i = 1; i < orig_slots; ++i) {
         if (pool[i].type == var_free) continue;
         const uint64_t old_key = pool[i].name_index;
-        if (old_key != old_sentinel_0 && old_key != old_sentinel_1) continue;
-        const uint64_t new_key = (old_key == old_sentinel_0) ? new_sentinel_0 : new_sentinel_1;
+        if (old_key != old_s0 && old_key != old_s1) continue;
+        const uint64_t new_key = (old_key == old_s0) ? new_s0 : new_s1;
         pool[i].name_index = new_key;
         ++remapped;
 
@@ -463,9 +584,9 @@ inline bool migrate_pool(ScrVar* pool, const ScrVar* native_pool, uint32_t* hash
             const uint16_t new_bucket = hash_bucket(pool[i].parent_id, new_key);
             uint32_t* link = &hash_list[old_bucket];
             bool unlinked = false;
-            for (uint32_t steps = 0; *link != 0 && steps < original_slots; ++steps) {
+            for (uint32_t steps = 0; *link != 0 && steps < orig_slots; ++steps) {
                 const uint32_t cur = *link;
-                if (cur >= original_slots) break;
+                if (cur >= orig_slots) break;
                 if (cur == i) {
                     *link = pool[i].hash_next;
                     pool[i].hash_next = 0;
@@ -484,20 +605,74 @@ inline bool migrate_pool(ScrVar* pool, const ScrVar* native_pool, uint32_t* hash
     return true;
 }
 
-// Reorders a freshly Scr_InitVariables-initialized 524,288-slot free list
-// (0 -> 1 -> ... -> 0x7ffff -> 0) in O(1) so extended indices [0x1fbd0..0x7ffff]
-// are allocated before base indices [1..0x1fbcf]:
-//   0 -> 0x1fbd0 -> ... -> 0x7ffff -> 1 -> ... -> 0x1fbcf -> 0.
-inline bool rotate_free_list_extended_first(ScrVar* pool) noexcept {
-    if (!pool) return false;
+// Reverses sentinel remapping and rebuilds a clean [1 .. orig_slots - 1]
+// native free list when rolling an expanded pool back into native_pool.
+inline void restore_pool_records(ScrVar* expanded_pool, ScrVar* native_pool, uint32_t* hash_list,
+                                 uint32_t orig_slots = original_slots,
+                                 uint32_t exp_slots = expanded_slots) noexcept {
+    const uint64_t old_s0 = uint64_t{orig_slots} + key_var_base;
+    const uint64_t old_s1 = old_s0 + 1;
+    const uint64_t new_s0 = uint64_t{exp_slots} + key_var_base;
+    const uint64_t new_s1 = new_s0 + 1;
+
+    for (uint32_t i = 1; i < orig_slots; ++i) {
+        if (expanded_pool[i].type == var_free) continue;
+        const uint64_t cur_key = expanded_pool[i].name_index;
+        if (cur_key != new_s0 && cur_key != new_s1) continue;
+        const uint64_t old_key = (cur_key == new_s0) ? old_s0 : old_s1;
+        expanded_pool[i].name_index = old_key;
+        if (hash_list && expanded_pool[i].parent_id != 0) {
+            const uint16_t cur_bucket = hash_bucket(expanded_pool[i].parent_id, cur_key);
+            const uint16_t old_bucket = hash_bucket(expanded_pool[i].parent_id, old_key);
+            uint32_t* link = &hash_list[cur_bucket];
+            bool unlinked = false;
+            for (uint32_t steps = 0; *link != 0 && steps < orig_slots; ++steps) {
+                const uint32_t cur = *link;
+                if (cur >= orig_slots) break;
+                if (cur == i) {
+                    *link = expanded_pool[i].hash_next;
+                    expanded_pool[i].hash_next = 0;
+                    unlinked = true;
+                    break;
+                }
+                link = &expanded_pool[cur].hash_next;
+            }
+            if (unlinked) {
+                expanded_pool[i].hash_next = hash_list[old_bucket];
+                hash_list[old_bucket] = i;
+            }
+        }
+    }
+
+    uint32_t head = 0;
+    uint32_t tail = 0;
+    for (uint32_t i = 1; i < orig_slots; ++i) {
+        if (expanded_pool[i].type != var_free) continue;
+        expanded_pool[i].free = 0;
+        if (!head) head = i;
+        else expanded_pool[tail].free = i;
+        tail = i;
+    }
+    expanded_pool[0].free = head;
+    std::memcpy(native_pool, expanded_pool, size_t{orig_slots} * sizeof(ScrVar));
+}
+
+// Reorders a freshly Scr_InitVariables-initialized exp_slots free list
+// (0 -> 1 -> ... -> exp_slots - 1 -> 0) in O(1) so extended indices
+// [orig_slots .. exp_slots - 1] are allocated before base indices [1 .. orig_slots - 1]:
+//   0 -> orig_slots -> ... -> exp_slots - 1 -> 1 -> ... -> orig_slots - 1 -> 0.
+inline bool rotate_free_list_extended_first(ScrVar* pool,
+                                            uint32_t orig_slots = original_slots,
+                                            uint32_t exp_slots = expanded_slots) noexcept {
+    if (!pool || orig_slots < 2 || exp_slots <= orig_slots) return false;
     if (pool[0].free != 1u ||
-        pool[original_slots - 1].free != original_slots ||
-        pool[expanded_slots - 1].free != 0u) {
+        pool[orig_slots - 1].free != orig_slots ||
+        pool[exp_slots - 1].free != 0u) {
         return false;
     }
-    pool[0].free = original_slots;
-    pool[expanded_slots - 1].free = 1u;
-    pool[original_slots - 1].free = 0u;
+    pool[0].free = orig_slots;
+    pool[exp_slots - 1].free = 1u;
+    pool[orig_slots - 1].free = 0u;
     return true;
 }
 
@@ -547,6 +722,7 @@ enum class Stage {
 
 struct State {
     ScrVar* pool{};
+    ScrVar* client_pool{};
     unsigned char* near_bitmap{};
     std::vector<weapon_patch::Edit> edits;
     weapon_patch::Transaction transaction;
@@ -554,7 +730,11 @@ struct State {
     bool legacy{};
     uint32_t failed_guard{};
     ScrVar* original_pool{};
+    ScrVar* client_original_pool{};
+    bool used_client_glob{};
+    bool client_had_original_pool{};
     size_t remapped_sentinels{};
+    size_t client_remapped_sentinels{};
     Stage stage{Stage::none};
     std::atomic<bool> active{};
 
@@ -563,16 +743,26 @@ struct State {
     State& operator=(const State&) = delete;
     ~State() {
         if (near_bitmap) VirtualFree(near_bitmap, 0, MEM_RELEASE);
+        if (client_pool) VirtualFree(client_pool, 0, MEM_RELEASE);
         if (pool) VirtualFree(pool, 0, MEM_RELEASE);
     }
 
     bool prepare(uintptr_t base, bool old = false) {
-        if (image || !base || pool || near_bitmap) return false;
+        if (image || !base || pool || client_pool || near_bitmap) return false;
         pool = static_cast<ScrVar*>(
             VirtualAlloc(nullptr, pool_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
         if (!pool) return false;
+        client_pool = static_cast<ScrVar*>(
+            VirtualAlloc(nullptr, client_pool_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!client_pool) {
+            VirtualFree(pool, 0, MEM_RELEASE);
+            pool = nullptr;
+            return false;
+        }
         near_bitmap = allocate_near_bitmap(base);
         if (!near_bitmap) {
+            VirtualFree(client_pool, 0, MEM_RELEASE);
+            client_pool = nullptr;
             VirtualFree(pool, 0, MEM_RELEASE);
             pool = nullptr;
             return false;
@@ -590,6 +780,15 @@ struct State {
             edit.size = 4;
             std::memcpy(edit.original.data(), &original_slots, 4);
             std::memcpy(edit.replacement.data(), &expanded_slots, 4);
+            edits.push_back(edit);
+        }
+
+        for (const uint32_t rva : client_immediate_sites) {
+            weapon_patch::Edit edit{};
+            edit.rva = rva;
+            edit.size = 4;
+            std::memcpy(edit.original.data(), &client_original_slots, 4);
+            std::memcpy(edit.replacement.data(), &client_expanded_slots, 4);
             edits.push_back(edit);
         }
 
@@ -625,8 +824,8 @@ struct State {
     }
 
     bool quiescent(native_compat::PausedThreads& threads) const {
-        if (!image || !pool || !near_bitmap) return false;
-        std::array<native_compat::AddressRange, protected_code_rvas.size() + 2> protected_ranges{};
+        if (!image || !pool || !client_pool || !near_bitmap) return false;
+        std::array<native_compat::AddressRange, protected_code_rvas.size() + 4> protected_ranges{};
         size_t count = 0;
         for (const auto& span : protected_code_rvas) {
             protected_ranges[count++] = {image + span.begin, image + span.end};
@@ -634,6 +833,7 @@ struct State {
         const std::span<const native_compat::AddressRange> code_ranges(
             protected_ranges.data(), protected_code_rvas.size());
         protected_ranges[count++] = {image + hash_list_rva(legacy), image + hash_list_rva(legacy) + 0x100};
+        protected_ranges[count++] = {image + client_hash_list_rva(legacy), image + client_hash_list_rva(legacy) + 0x100};
         uintptr_t live_pool = 0;
         SIZE_T read_bytes = 0;
         if (ReadProcessMemory(GetCurrentProcess(),
@@ -643,6 +843,16 @@ struct State {
             live_pool != 0 &&
             live_pool != reinterpret_cast<uintptr_t>(pool)) {
             protected_ranges[count++] = {live_pool, live_pool + original_pool_bytes + 1};
+        }
+        uintptr_t live_client_pool = 0;
+        read_bytes = 0;
+        if (ReadProcessMemory(GetCurrentProcess(),
+                              reinterpret_cast<const void*>(image + client_variables_ptr_rva(legacy)),
+                              &live_client_pool, sizeof(live_client_pool), &read_bytes) &&
+            read_bytes == sizeof(live_client_pool) &&
+            live_client_pool != 0 &&
+            live_client_pool != reinterpret_cast<uintptr_t>(client_pool)) {
+            protected_ranges[count++] = {live_client_pool, live_client_pool + client_original_pool_bytes + 1};
         }
         return threads.outside({protected_ranges.data(), count}, true, nullptr, code_ranges);
     }
@@ -671,14 +881,14 @@ struct State {
     //  1. Validates all 22 instruction-window guards (zero writes on refusal).
     //  2. Validates the existing 130,000-slot native pool (transient if null,
     //     refused if corrupt or already owned by a foreign allocator).
-    //  3. Applies all 22 sorted code edits atomically via weapon_patch::Transaction
+    //  3. Applies all 40 sorted code edits atomically via weapon_patch::Transaction
     //     (rolling back all code edits before touching pool/hash_list on failure).
     //  4. Migrates the pool + sentinel hash entries and swaps variables_ptr = pool.
     template<class ReadAbsolute, class Read, class Write>
     bool apply(ScrVar*& variables_ptr, uint32_t* hash_list,
                ReadAbsolute& absolute, Read& read, Write& write,
                bool extended_first = false) {
-        if (active.load(std::memory_order_acquire) || !image || !pool || !near_bitmap ||
+        if (active.load(std::memory_order_acquire) || !image || !pool || !client_pool || !near_bitmap ||
             edits.size() != edit_count) {
             return false;
         }
@@ -691,7 +901,7 @@ struct State {
             stage = Stage::pool_uninitialized;
             return false;
         }
-        if (current_pool == pool || !valid_native_pool(current_pool)) {
+        if (current_pool == pool || !valid_native_pool(current_pool, nullptr, nullptr, original_slots)) {
             stage = Stage::pool_invalid;
             return false;
         }
@@ -700,26 +910,106 @@ struct State {
             return false;
         }
         size_t remapped = 0;
-        if (!migrate_pool(pool, current_pool, hash_list, extended_first, &remapped)) {
+        if (!migrate_pool(pool, current_pool, hash_list, extended_first, &remapped,
+                          original_slots, expanded_slots)) {
             transaction.restore(edits, read, write);
             stage = Stage::pool_invalid;
             return false;
         }
         original_pool = current_pool;
+        client_original_pool = nullptr;
+        used_client_glob = false;
+        client_had_original_pool = false;
         remapped_sentinels = remapped;
+        client_remapped_sentinels = 0;
         variables_ptr = pool;
         stage = Stage::ready;
         active.store(true, std::memory_order_release);
         return true;
     }
 
-    // Live-process wrapper reading gScrVarGlob[0] from the mapped image.
+    // Live-process wrapper reading both gScrVarGlob[0] (server) and
+    // gScrVarGlob[1] (client) from the mapped image:
+    //  - Server variables_ptr ([image + 0x5124580]) must be initialized and valid.
+    //  - Client client_variables_ptr ([image + 0x5124680]): if non-null, validated
+    //    with valid_native_pool(..., client_original_slots) BEFORE patching code
+    //    and migrated after transaction.apply; if null, client_pool is initialized
+    //    as a fresh free list [0 -> 1 -> ... -> client_expanded_slots - 1 -> 0]
+    //    and assigned to client_variables_ptr.
     template<class ReadAbsolute, class Read, class Write>
     bool apply(ReadAbsolute& absolute, Read& read, Write& write, bool extended_first = false) {
-        if (!image) return false;
+        if (active.load(std::memory_order_acquire) || !image || !pool || !client_pool || !near_bitmap ||
+            edits.size() != edit_count) {
+            return false;
+        }
+        if (!validate_guards(absolute)) {
+            stage = Stage::guards;
+            return false;
+        }
         auto& variables_ptr = *reinterpret_cast<ScrVar**>(image + variables_ptr_rva(legacy));
         auto* hash_list = *reinterpret_cast<uint32_t* const*>(image + hash_list_rva(legacy));
-        return apply(variables_ptr, hash_list, absolute, read, write, extended_first);
+        auto& client_variables_ptr = *reinterpret_cast<ScrVar**>(image + client_variables_ptr_rva(legacy));
+        auto* client_hash_list = *reinterpret_cast<uint32_t* const*>(image + client_hash_list_rva(legacy));
+
+        ScrVar* const current_pool = variables_ptr;
+        if (!current_pool) {
+            stage = Stage::pool_uninitialized;
+            return false;
+        }
+        if (current_pool == pool || current_pool == client_pool ||
+            !valid_native_pool(current_pool, nullptr, nullptr, original_slots)) {
+            stage = Stage::pool_invalid;
+            return false;
+        }
+
+        ScrVar* const client_current = client_variables_ptr;
+        if (client_current != nullptr) {
+            if (client_current == client_pool || client_current == pool ||
+                client_current == current_pool ||
+                !valid_native_pool(client_current, nullptr, nullptr, client_original_slots)) {
+                stage = Stage::pool_invalid;
+                return false;
+            }
+        }
+
+        if (!transaction.apply(edits, read, write)) {
+            stage = Stage::patch;
+            return false;
+        }
+
+        size_t remapped = 0;
+        if (!migrate_pool(pool, current_pool, hash_list, extended_first, &remapped,
+                          original_slots, expanded_slots)) {
+            transaction.restore(edits, read, write);
+            stage = Stage::pool_invalid;
+            return false;
+        }
+
+        size_t client_remapped = 0;
+        if (client_current != nullptr) {
+            if (!migrate_pool(client_pool, client_current, client_hash_list, extended_first,
+                              &client_remapped, client_original_slots, client_expanded_slots)) {
+                // Roll back server sentinel remapping before restoring code edits.
+                restore_pool_records(pool, current_pool, hash_list, original_slots, expanded_slots);
+                transaction.restore(edits, read, write);
+                stage = Stage::pool_invalid;
+                return false;
+            }
+        } else {
+            init_fresh_free_list(client_pool, client_expanded_slots);
+        }
+
+        original_pool = current_pool;
+        client_original_pool = client_current;
+        used_client_glob = true;
+        client_had_original_pool = (client_current != nullptr);
+        remapped_sentinels = remapped;
+        client_remapped_sentinels = client_remapped;
+        variables_ptr = pool;
+        client_variables_ptr = client_pool;
+        stage = Stage::ready;
+        active.store(true, std::memory_order_release);
+        return true;
     }
 
     bool can_restore() const noexcept {
@@ -727,56 +1017,40 @@ struct State {
         for (uint32_t i = original_slots; i < expanded_slots; ++i) {
             if (pool[i].type != var_free) return false;
         }
+        if (used_client_glob) {
+            if (!client_pool) return false;
+            if (client_had_original_pool) {
+                if (!client_original_pool) return false;
+                for (uint32_t i = client_original_slots; i < client_expanded_slots; ++i) {
+                    if (client_pool[i].type != var_free) return false;
+                }
+            } else {
+                for (uint32_t i = 1; i < client_expanded_slots; ++i) {
+                    if (client_pool[i].type != var_free) return false;
+                }
+            }
+        }
         return true;
     }
 
     template<class Read, class Write>
     bool restore(ScrVar*& variables_ptr, uint32_t* hash_list, Read& read, Write& write) {
         if (!can_restore() || !transaction.restore(edits, read, write)) return false;
-        // Undo any sentinel hash remapping for variables still residing in
-        // [1 .. original_slots - 1] before restoring the native pool pointer.
-        for (uint32_t i = 1; i < original_slots; ++i) {
-            if (pool[i].type == var_free) continue;
-            const uint64_t cur_key = pool[i].name_index;
-            if (cur_key != new_sentinel_0 && cur_key != new_sentinel_1) continue;
-            const uint64_t old_key = (cur_key == new_sentinel_0) ? old_sentinel_0 : old_sentinel_1;
-            pool[i].name_index = old_key;
-            if (hash_list && pool[i].parent_id != 0) {
-                const uint16_t cur_bucket = hash_bucket(pool[i].parent_id, cur_key);
-                const uint16_t old_bucket = hash_bucket(pool[i].parent_id, old_key);
-                uint32_t* link = &hash_list[cur_bucket];
-                bool unlinked = false;
-                for (uint32_t steps = 0; *link != 0 && steps < original_slots; ++steps) {
-                    const uint32_t cur = *link;
-                    if (cur >= original_slots) break;
-                    if (cur == i) {
-                        *link = pool[i].hash_next;
-                        pool[i].hash_next = 0;
-                        unlinked = true;
-                        break;
-                    }
-                    link = &pool[cur].hash_next;
-                }
-                if (unlinked) {
-                    pool[i].hash_next = hash_list[old_bucket];
-                    hash_list[old_bucket] = i;
-                }
+        restore_pool_records(pool, original_pool, hash_list, original_slots, expanded_slots);
+        variables_ptr = original_pool;
+        if (used_client_glob && image) {
+            auto& client_variables_ptr = *reinterpret_cast<ScrVar**>(image + client_variables_ptr_rva(legacy));
+            auto* client_hash_list = *reinterpret_cast<uint32_t* const*>(image + client_hash_list_rva(legacy));
+            if (client_had_original_pool && client_original_pool) {
+                restore_pool_records(client_pool, client_original_pool, client_hash_list,
+                                     client_original_slots, client_expanded_slots);
+                client_variables_ptr = client_original_pool;
+            } else {
+                client_variables_ptr = nullptr;
             }
         }
-        // Rebuild a clean native free list over [1 .. original_slots - 1] and
-        // copy the updated base records back into original_pool.
-        uint32_t head = 0;
-        uint32_t tail = 0;
-        for (uint32_t i = 1; i < original_slots; ++i) {
-            if (pool[i].type != var_free) continue;
-            pool[i].free = 0;
-            if (!head) head = i;
-            else pool[tail].free = i;
-            tail = i;
-        }
-        pool[0].free = head;
-        std::memcpy(original_pool, pool, original_pool_bytes);
-        variables_ptr = original_pool;
+        used_client_glob = false;
+        client_had_original_pool = false;
         stage = Stage::none;
         active.store(false, std::memory_order_release);
         return true;
@@ -791,21 +1065,33 @@ struct State {
     }
 
     // Hook helper invoked before native Scr_InitVariables(instance): ensures
-    // gScrVarGlob[0].scriptVariables points to our 32 MiB pool before the
-    // patched 0x80000 memset/free-list loop executes.
+    // gScrVarGlob[0/1].scriptVariables points to our 256 MiB / 16 MiB pool
+    // before the patched 0x400000 / 0x40000 memset/free-list loop executes.
     void on_before_init_variables(int instance, uintptr_t base_override = 0) noexcept {
-        if (instance != 0 || !active.load(std::memory_order_acquire) || !pool) return;
+        if (!active.load(std::memory_order_acquire)) return;
         const uintptr_t target_image = base_override ? base_override : image;
         if (!target_image) return;
-        *reinterpret_cast<ScrVar**>(target_image + variables_ptr_rva(legacy)) = pool;
+        if (instance == 0) {
+            if (!pool) return;
+            *reinterpret_cast<ScrVar**>(target_image + variables_ptr_rva(legacy)) = pool;
+        } else if (instance == 1) {
+            if (!client_pool) return;
+            *reinterpret_cast<ScrVar**>(target_image + client_variables_ptr_rva(legacy)) = client_pool;
+        }
     }
 
     // Hook helper invoked after native Scr_InitVariables(instance): when
     // extended_first is enabled (debug_scrvars_extended_first), rotates the
-    // freshly initialized free list so IDs [0x1fbd0 .. 0x7ffff] are used first.
+    // freshly initialized free list so extended IDs are allocated first.
     void on_after_init_variables(int instance, bool extended_first) noexcept {
-        if (instance != 0 || !extended_first || !active.load(std::memory_order_acquire) || !pool) return;
-        rotate_free_list_extended_first(pool);
+        if (!extended_first || !active.load(std::memory_order_acquire)) return;
+        if (instance == 0) {
+            if (!pool) return;
+            rotate_free_list_extended_first(pool, original_slots, expanded_slots);
+        } else if (instance == 1) {
+            if (!client_pool) return;
+            rotate_free_list_extended_first(client_pool, client_original_slots, client_expanded_slots);
+        }
     }
 };
 

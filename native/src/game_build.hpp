@@ -190,9 +190,12 @@ inline constexpr bool matches_image(const Profile& profile,uint32_t checksum,uin
 // hooks. The legacy default also permits isolated callback regression fixtures.
 inline Addresses addresses=legacy_addresses;
 inline std::string unsupported_message(const std::string& observed) {
-    std::string result="Unsupported BO3 executable. No game patches were applied.\n\nObserved SHA-256: "+observed+"\nSupported Windows Steam executables:";
+    const std::string shown=observed.empty()?"<unreadable>":observed;
+    std::string result="Unsupported BO3 executable. No game patches were applied.\n\nObserved SHA-256: "+shown+"\nSupported Windows Steam executables:";
     for(const auto profile:profiles)result+="\nBuild "+std::string(profile->steam_build)+" - Expected SHA-256: "+profile->sha256;
-    result+="\nDownpatching to the exact supported builds 21201493 or 10631950 (pre-March-2023) is supported. Other executable hashes are not supported.";
+    result+="\n\nUnmodified current Steam BO3 (Build 24784313) works directly on Windows and Linux (Proton) with no downpatch needed."
+            "\nFor downpatched T7 setups, use Build 21201493 (download_depot 311210 311211 7651791086710252932) or pre-March-2023 Build 10631950."
+            "\nNote: March 2023 Build 10650222 (manifest 9084453472036406216 from older Linux/T7 guides) and native Linux/macOS executables are different binaries and are not supported.";
     return result;
 }
 }

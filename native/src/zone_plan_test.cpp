@@ -2,14 +2,23 @@
 #include <array>
 #include <cstring>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 using stack_logic::ZoneInfo;
 using stack_logic::ZonePlan;
 void check(bool value,const char* message){if(!value)throw std::runtime_error(message);}
-struct Mod {std::string id;bool core,zm,mp;};
+struct Mod {
+    std::string id;
+    bool core=false,zm=false,mp=false,cp=false;
+    std::set<std::string> companions{};
+};
 const auto id=[](const Mod& m){return m.id;};
 const auto has=[](const Mod& m,std::string_view name){
-    return name=="core_mod"?m.core:name=="zm_mod"?m.zm:name=="mp_mod"?m.mp:false;
+    if(name=="core_mod")return m.core;
+    if(name=="zm_mod")return m.zm;
+    if(name=="mp_mod")return m.mp;
+    if(name=="cp_mod")return m.cp;
+    return m.companions.contains(std::string(name));
 };
 int main() {
     const int buffer=42;
@@ -74,6 +83,127 @@ int main() {
     const std::array with_zombies{zombies[0],requested[1]};
     ZonePlan zombies_once(with_zombies,core_last,has,id);
     check(zombies_once.zones.size()==3,"Existing Zombies request was duplicated");
+
+    // RC4: Restore mp_mod on mp_common and cp_mod on cp_common (0x100, 0x80),
+    // and expand explicit cp_mod requests across providers.
+    {
+        const std::array mp_mode{ZoneInfo{"mp_common",0x80,0,0,0,nullptr,0}};
+        const std::vector<Mod> mp_stack{{"m1",true,false,true,false},{"m2",false,false,true,false},{"m3",true,true,false,false}};
+        ZonePlan restored_mp(mp_mode,mp_stack,has,id);
+        check(restored_mp.zones.size()==3 &&
+              std::string(restored_mp.zones[1].name)=="mp_mod" &&
+              std::string(restored_mp.zones[2].name)=="mmm2_mp_mod","mp_common did not restore mp_mod packages");
+        check(restored_mp.zones[1].alloc_flags==0x100 && restored_mp.zones[1].free_flags==0x80 &&
+              restored_mp.zones[2].alloc_flags==0x100 && restored_mp.zones[2].free_flags==0,"Restored mp_mod metadata wrong");
+
+        const std::array cp_mode{ZoneInfo{"cp_common",0x80,0,0,0,nullptr,0}};
+        const std::vector<Mod> cp_stack{{"c1",true,false,false,true},{"c2",false,false,false,true},{"c3",true,true,false,false}};
+        ZonePlan restored_cp(cp_mode,cp_stack,has,id);
+        check(restored_cp.zones.size()==3 &&
+              std::string(restored_cp.zones[1].name)=="cp_mod" &&
+              std::string(restored_cp.zones[2].name)=="mmc2_cp_mod","cp_common did not restore cp_mod packages");
+        check(restored_cp.zones[1].alloc_flags==0x100 && restored_cp.zones[1].free_flags==0x80 &&
+              restored_cp.zones[2].alloc_flags==0x100 && restored_cp.zones[2].free_flags==0,"Restored cp_mod metadata wrong");
+
+        const std::array explicit_cp{cp_mode[0],ZoneInfo{"cp_mod",0x100,0x80,4,5,nullptr,0}};
+        ZonePlan cp_once(explicit_cp,cp_stack,has,id);
+        check(cp_once.zones.size()==3 &&
+              std::string(cp_once.zones[1].name)=="cp_mod" &&
+              std::string(cp_once.zones[2].name)=="mmc2_cp_mod","Explicit cp_mod was duplicated or not expanded");
+    }
+
+    // RC2: Companion weapon-pool & audio scheduling + zm_levelcommon + 0x8000 unload propagation.
+    {
+        const auto has_stock_true=[](const char* z){return std::string_view(z)=="zm_levelcommon";};
+        const auto has_stock_false=[](const char*){return false;};
+
+        // 1. Single-mod stack (stack.size() == 1, e.g. 3786997314 Dutchman's Vanilla+) on classic map zm_prototype.
+        const std::vector<Mod> single_ritz{
+            {"3786997314",true,true,false,false,{"ritz_mod_audio","ritz_pool_waw","ritz_pool_bo1","ritz_pool_bo2","ritz_pool_bo3"}}
+        };
+        for(const char* classic_map:{
+            "zm_prototype","zm_asylum","zm_sumpf","zm_giant","zm_coast",
+            "zm_nuked","zm_die","zm_pentagon","zm_prison","zm_buried"}) {
+            const std::array map_req{ZoneInfo{classic_map,0x800,0,7,0,nullptr,0}};
+            ZonePlan single_plan(map_req,single_ritz,has,id,has_stock_true);
+            const std::vector<std::string> exp{
+                classic_map,
+                "zm_levelcommon",
+                "mm3786997314_ritz_mod_audio",
+                "mm3786997314_ritz_pool_waw",
+                "mm3786997314_ritz_pool_bo1",
+                "mm3786997314_ritz_pool_bo2",
+                "mm3786997314_ritz_pool_bo3"
+            };
+            check(single_plan.zones.size()==exp.size(),"Single-mod companion schedule count mismatch");
+            for(size_t i=0;i<exp.size();++i)check(exp[i]==single_plan.zones[i].name,"Single-mod companion schedule order/alias mismatch");
+            check(single_plan.zones[1].alloc_flags==0x8000 && single_plan.zones[1].free_flags==0 && single_plan.zones[1].alloc_slot==7,
+                "zm_levelcommon flags/slot wrong");
+            for(size_t i=2;i<exp.size();++i)
+                check(single_plan.zones[i].alloc_flags==0x8040 && single_plan.zones[i].free_flags==0 && single_plan.zones[i].alloc_slot==7,
+                    "Companion zone flags/slot wrong");
+        }
+
+        // 2. Modern BO3 map (e.g. zm_zod) schedules companion zones WITHOUT injecting extra zm_levelcommon.
+        const std::array zod_req{ZoneInfo{"zm_zod",0x800,0,5,0,nullptr,0}};
+        ZonePlan zod_plan(zod_req,single_ritz,has,id,has_stock_true);
+        check(zod_plan.zones.size()==6 && std::string(zod_plan.zones[0].name)=="zm_zod" &&
+              std::string(zod_plan.zones[1].name)=="mm3786997314_ritz_mod_audio","zm_zod wrongly injected zm_levelcommon");
+
+        // 3. Classic map when stock zm_levelcommon is absent on disk -> skip zm_levelcommon, still schedule companions.
+        const std::array giant_req{ZoneInfo{"en_zm_giant_patch",0x800,0,3,0,nullptr,0}};
+        ZonePlan no_stock_lc(giant_req,single_ritz,has,id,has_stock_false);
+        check(no_stock_lc.zones.size()==6 && std::string(no_stock_lc.zones[1].name)=="mm3786997314_ritz_mod_audio",
+            "Missing stock zm_levelcommon was scheduled anyway");
+
+        // 4. Multi-mod stack (stack.size() >= 2) with extra custom ritz_pool_* stem and pre-existing zm_levelcommon.
+        const std::vector<Mod> multi_ritz{
+            {"111",true,true,false,false,{"ritz_mod_audio","ritz_pool_waw"}},
+            {"222",true,true,false,false,{}},
+            {"333",false,true,false,false,{"ritz_pool_bo2","ritz_pool_custom_iw"}}
+        };
+        const std::array already_lc{
+            ZoneInfo{"zm_levelcommon",0x800,0,9,0,nullptr,0},
+            ZoneInfo{"zm_prototype",0x800,0,9,0,nullptr,0}
+        };
+        ZonePlan multi_plan(already_lc,multi_ritz,has,id,has_stock_true,
+            [](const Mod& m){return m.id=="333"?std::vector<std::string>{"ritz_pool_custom_iw","not_a_companion"}:std::vector<std::string>{};});
+        const std::vector<std::string> multi_exp{
+            "zm_levelcommon",
+            "zm_prototype",
+            "mm111_ritz_mod_audio",
+            "mm111_ritz_pool_waw",
+            "mm333_ritz_pool_bo2",
+            "mm333_ritz_pool_custom_iw"
+        };
+        check(multi_plan.zones.size()==multi_exp.size(),"Multi-mod companion schedule count mismatch");
+        for(size_t i=0;i<multi_exp.size();++i)check(multi_exp[i]==multi_plan.zones[i].name,"Multi-mod companion schedule order mismatch");
+
+        // 5. Audio-only companion without any ritz_pool_* must NOT inject zm_levelcommon.
+        const std::vector<Mod> audio_only{{"444",true,true,false,false,{"ritz_mod_audio"}}};
+        const std::array proto_req{ZoneInfo{"zm_prototype",0x800,0,2,0,nullptr,0}};
+        ZonePlan audio_plan(proto_req,audio_only,has,id,has_stock_true);
+        check(audio_plan.zones.size()==2 && std::string(audio_plan.zones[1].name)=="mm444_ritz_mod_audio",
+            "Audio-only companion injected zm_levelcommon without a weapon pool");
+
+        // 6. MP map load must NOT schedule Zombies companion pools; level unload must set free_flags |= 0x8000.
+        const std::array mp_map_switch{ZoneInfo{"mp_sector",0x800,0x800,4,4,nullptr,0}};
+        ZonePlan mp_switch_plan(mp_map_switch,single_ritz,has,id,has_stock_true);
+        check(mp_switch_plan.zones.size()==1 && (mp_switch_plan.zones[0].free_flags&0x8800)==0x8800,
+            "MP map switch either added Zombies pools or missed 0x8000 unload flag");
+
+        const std::array level_unload{ZoneInfo{nullptr,0,0x800,0,4,nullptr,0}};
+        ZonePlan unload_plan(level_unload,empty,has,id,has_stock_true);
+        check(unload_plan.zones.size()==1 && unload_plan.zones[0].free_flags==0x8800,
+            "Level unload did not propagate 0x8000 companion free flag");
+
+        const std::array zm_map_switch{ZoneInfo{"zm_asylum",0x800,0x800,6,6,nullptr,0}};
+        ZonePlan zm_switch_plan(zm_map_switch,single_ritz,has,id,has_stock_true);
+        check(zm_switch_plan.zones.size()==7 && zm_switch_plan.zones[0].free_flags==0x8800 &&
+              std::string(zm_switch_plan.zones[1].name)=="zm_levelcommon",
+            "Direct Zombies map-to-map switch failed to free 0x8000 or schedule companions");
+    }
+
     // GitHub #46: All-around Enhancement (core only) then Killfeed (core and
     // Zombies), applied after AAE alone. The lobby dropped the LoadMod that
     // follows the stock unload and entered the Zombies lobby with no mod; a
@@ -87,5 +217,5 @@ int main() {
     ZonePlan settings_active(zombies,loadable_selection(issue46,"2631943123"),has,id);
     check(settings_active.zones.size()==2 && std::string(settings_active.zones[1].name)=="zm_mod","An active settings mod lost the stack's Zombies package");
     check(loadable_selection(issue46,"other").size()==2,"Any active mod must keep the whole stack routable");
-    std::cout<<"Package plans through 512 providers / 1,537 packages, stable names, sparse modes, map isolation, unload flags, core startup, and no-active-mod plans passed.\n";
+    std::cout<<"Package plans through 512 providers, mp/cp mode restoration, companion pools, zm_levelcommon, and 0x8000 unload passed.\n";
 }

@@ -98,6 +98,9 @@
 #include "steam_presence.hpp"
 #include "provider_storage.hpp"
 #include "scrvar_expansion.hpp"
+#include "script_terminal_recovery.hpp"
+#include "xpak_dependencies.hpp"
+#include "win_paths.hpp"
 #include <set>
 #include <unordered_map>
 
@@ -145,10 +148,18 @@ void log(const char* format, ...) {
 // addresses are both logged, because protected game code often has no unwind
 // data.
 std::string exit_address(uintptr_t address) {
-    HMODULE owner{};char path[MAX_PATH]{};
+    HMODULE owner{};
     if(!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        reinterpret_cast<LPCSTR>(address),&owner) || !GetModuleFileNameA(owner,path,MAX_PATH))return {};
-    const char* name=strrchr(path,'\\');name=name?name+1:path;
+        reinterpret_cast<LPCSTR>(address),&owner))return {};
+    std::wstring wide(32768,L'\0');
+    const auto length=GetModuleFileNameW(owner,wide.data(),static_cast<DWORD>(wide.size()));
+    if(!length || length>=wide.size())return {};
+    wide.resize(length);
+    const std::string path=win_paths::utf8(wide);
+    const char* bslash=strrchr(path.c_str(),'\\');
+    const char* fslash=strrchr(path.c_str(),'/');
+    const char* slash=(bslash && fslash)?(bslash>fslash?bslash:fslash):(bslash?bslash:fslash);
+    const char* name=slash?slash+1:path.c_str();
     char text[96];snprintf(text,sizeof text,"%s+%llx",name,static_cast<unsigned long long>(address-reinterpret_cast<uintptr_t>(owner)));
     return text;
 }
@@ -300,11 +311,13 @@ void mod_change_check_hook(int client) {
     // headers and before a later transition (map load) links them.
     if(client==0 && script_transforms_pending.load() && *mod_load_state==0 && !mod_assets_busy() &&
        script_transforms_pending.exchange(false))compose_scripts();
+    // Run any pending post-promotion stream reindex as soon as DB is idle,
+    // even while a level zone is loaded (gun-mod textures promoted during map
+    // load would otherwise wait until returning to the frontend).
+    if(client==0 && *mod_load_state==0 && !mod_assets_busy())run_stream_reindex();
     // Recompose when BO3 promoted a different active script after the last
     // composition. Frontend only: never while a level's scripts may be linked.
     if(client==0 && *mod_load_state==0 && !mod_assets_busy() && !level_zone_loaded.load()) {
-        // Before anything streams the promoted headers (stream_reindex.hpp).
-        run_stream_reindex();
         if(weapon_retry_pending.load(std::memory_order_acquire))retry_weapon_expansion();
         if(mesh_image_retry_pending.load(std::memory_order_acquire))retry_mesh_image_expansion();
         if(xpak_slots_retry_pending.load(std::memory_order_acquire))retry_xpak_slots();
@@ -449,13 +462,24 @@ image_capacity::State expanded_images;
 // Optional: xmodel headers beyond the native 11,264, up to the 16,384 that the
 // renderer's 14-bit draw-key model field encodes (activate_model_expansion).
 model_mesh_expansion::State expanded_models;
-// Optional: server GSC variable pool expanded 4x from 130,000 to 524,288 slots
-// (activate_scrvar_expansion; GitHub #49, #52).
+// Optional: server GSC variable pool expanded 32x (130,000 -> 4,194,304 slots)
+// and client CSC variable pool expanded ~4x (65,000 -> 262,144 slots), plus
+// cross-thread Scr_TerminalError recovery (activate_scrvar_expansion;
+// GitHub #49, #52, #55).
 scrvar_expansion::State expanded_scrvars;
+script_terminal_recovery::DeferredDrop deferred_script_drop;
+script_terminal_recovery::SvFrameFn native_sv_frame{};
+script_terminal_recovery::ComFrameTryBlockFn native_com_frame_try_block{};
+script_terminal_recovery::SysIsMainThreadFn native_sys_is_main_thread{};
+script_terminal_recovery::TlsGetFn native_tls_get{};
+script_terminal_recovery::UnwindScopedCsFn native_unwind_scoped_cs{};
+script_terminal_recovery::NativeLongjmpFn native_longjmp{};
+std::atomic<bool> script_terminal_recovery_ready{false};
 void(*native_init_variables)(int){};
 void(*native_terminal_error)(int,const char*){};
 bool scrvar_extended_first{};
 void init_variables_hook(int instance) {
+    if(instance==0)deferred_script_drop.reset();
     expanded_scrvars.on_before_init_variables(instance,base);
     native_init_variables(instance);
     if(instance==0 && scrvar_retry_pending.load(std::memory_order_acquire)) {
@@ -722,9 +746,7 @@ size_t sound_bank_position(uintptr_t header) {
 }
 std::mutex sound_bank_name_lock;
 std::set<std::string> sound_bank_names; // Node storage never moves.
-struct DependencyName {std::string provider,name;const char* native;};
-std::deque<DependencyName> dependency_names;
-std::map<const char*,const char*> dependency_cursors;
+xpak_dependencies::Registry xpak_dependency_registry;
 void remember_stream_provider(const WorkshopData& mod) {
     std::lock_guard lock(stream_lock);
     stream_folders[mod.publisher_id]=mod.zone_directory;
@@ -741,39 +763,37 @@ std::string stream_folder(const std::string& id) {
     return found==stream_folders.end()?"":found->second;
 }
 bool dependency_hook(const char* kind,const char* zone,const char** cursor) {
-    if(!kind || strcmp(kind,"xpak_read") || !zone || !cursor)return zone_dependency(kind,zone,cursor);
-    const auto alias=stack_logic::parse_alias(zone,stream_provider_ids());
-    if(!alias)return zone_dependency(kind,zone,cursor);
-    // BO3 uses the original value pointer as its iterator cursor. Translate it
-    // back before asking for the next item; never pass our copied name to it.
-    {
-        std::lock_guard lock(stream_lock);
-        if(const auto old=dependency_cursors.find(*cursor);old!=dependency_cursors.end())*cursor=old->second;
+    const auto owned=[](const std::string& provider,const std::string& pak) {
+        const auto folder=stream_folder(provider);
+        if(folder.empty())return false;
+        const auto base_dir=win_paths::extended(std::filesystem::path(folder));
+        const auto exists=[&](const std::string& stem) {
+            std::error_code ec;
+            return std::filesystem::is_regular_file(base_dir/(stem+".xpak"),ec);
+        };
+        if(exists(pak))return true;
+        for(const char* language:stack_logic::supported_languages)
+            if(exists(std::string(language)+"_"+pak))return true;
+        return false;
+    };
+    const auto unaliased_winner=[](const std::string& unaliased_zone) -> std::string {
+        const auto table=priority_table.load(std::memory_order_acquire);
+        if(!table)return {};
+        if(const auto* rank=asset_priority::find(*table,unaliased_zone))return rank->provider;
+        return {};
+    };
+    bool overflow=false;
+    switch(xpak_dependency_registry.next(kind,zone,cursor,stream_provider_ids(),owned,unaliased_winner,&overflow)) {
+    case xpak_dependencies::Handled::passthrough:
+        return zone_dependency(kind,zone,cursor);
+    case xpak_dependencies::Handled::yielded:
+        log("STREAM dependency zone=%s alias=%s",zone,*cursor);
+        return true;
+    case xpak_dependencies::Handled::exhausted:
+        if(overflow)load_error("A mod streaming package name exceeds BO3's filename buffer. Load fewer or differently packaged mods.");
+        return false;
     }
-    if(!zone_dependency(kind,alias->resource.c_str(),cursor))return false;
-    const char* original=*cursor;
-    if(!original || !stack_logic::safe_resource(original))return true;
-    const auto folder=stream_folder(alias->provider);
-    const auto exists=[&](const std::string& name){std::error_code ec;return std::filesystem::is_regular_file(std::filesystem::path(folder)/(name+".xpak"),ec);};
-    // Localized files are probed by the engine from this same dependency name.
-    bool owned=exists(original);
-    for(const char* language:{"bp","ea","en","es","fr","ge","it","ja","po","ru","sc","tc"})
-        if(!owned)owned=exists(std::string(language)+"_"+original);
-    if(!owned)return true;
-    const auto name="mm"+alias->provider+"_"+original;
-    if(name.size()+3>=64){load_error("A mod streaming package name exceeds BO3's filename buffer. Load fewer or differently packaged mods.");return false;}
-    {
-        std::lock_guard lock(stream_lock);
-        auto found=std::find_if(dependency_names.begin(),dependency_names.end(),[&](const auto& item){return item.provider==alias->provider && item.native==original && item.name==name;});
-        if(found==dependency_names.end()) {
-            dependency_names.push_back({alias->provider,name,original});
-            found=std::prev(dependency_names.end());
-            dependency_cursors[found->name.c_str()]=original;
-        }
-        *cursor=found->name.c_str();
-    }
-    log("STREAM dependency zone=%s native=%s alias=%s",zone,original,*cursor);
-    return true;
+    return false;
 }
 bool sound_bank_hook(bool streamed,void* asset_bank,void* load) {
     const auto bank=load?*static_cast<void**>(load):nullptr;
@@ -1079,6 +1099,16 @@ int priority_hook(const AssetEntry* candidate,const AssetEntry* existing) {
             }
         }
     }
+    const auto zone_name_view=[](const AssetEntry* entry) -> std::string_view {
+        if(!entry || !asset_zone_name || !entry_zone(entry))return {};
+        const char* z=asset_zone_name(entry);
+        if(!z)return {};
+        const size_t len=strnlen_s(z,64);
+        return len<64?std::string_view(z,len):std::string_view{};
+    };
+    if(const auto companion=asset_priority::resolve_companion_priority(
+        incoming,active,zone_name_view(candidate),zone_name_view(existing),*selected_map_entry.load()))
+        return *companion;
     if(!incoming || !active || incoming->provider==active->provider)return original;
     // Composed precaches are unions of every provider: keep them active
     // regardless of which mod supplied the final header. A composed script
@@ -2307,11 +2337,12 @@ Catalog mods_pool() {
     std::vector<std::string> ids;
     const auto active=reinterpret_cast<const WorkshopData*>(base+a.active_mod);
     ids.emplace_back(active->publisher_id,strnlen_s(active->publisher_id,sizeof(active->publisher_id)));
-    wchar_t path[MAX_PATH]{};
-    if(GetModuleFileNameW(module,path,MAX_PATH)) {
+    std::wstring path(32768,L'\0');
+    if(const auto length=GetModuleFileNameW(module,path.data(),static_cast<DWORD>(path.size()));length && length<path.size()) {
+        path.resize(length);
         const auto folder=std::filesystem::path(path).parent_path();
-        ids.push_back(folder.filename().string());
-        ids.push_back(folder.parent_path().filename().string());
+        ids.push_back(win_paths::utf8(folder.filename()));
+        ids.push_back(win_paths::utf8(folder.parent_path().filename()));
     }
     if(std::unique_lock lock(stack_lock,std::try_to_lock);lock && !stack.empty())
         ids.emplace_back(stack.front().publisher_id,strnlen_s(stack.front().publisher_id,sizeof(stack.front().publisher_id)));
@@ -3175,7 +3206,7 @@ std::string cached_runtime_payload_hash(const std::string& zone_directory) {
         std::lock_guard guard(lock);
         if(const auto found=cache.find(zone_directory);found!=cache.end())return found->second;
     }
-    const auto payload=std::filesystem::path(zone_directory)/"T7Overcharged.ff";
+    const auto payload=win_paths::extended(std::filesystem::path(zone_directory)/"T7Overcharged.ff");
     std::error_code missing;
     const std::string digest=std::filesystem::is_regular_file(payload,missing)?build_identity::sha256(payload):std::string();
     std::lock_guard guard(lock);
@@ -3232,7 +3263,7 @@ void release_chunk_hook_for_runtime(const char* resolved) {
         if(!checked.insert(folder).second)return;
     }
     std::error_code missing;
-    if(!std::filesystem::is_regular_file(std::filesystem::path(folder)/"T7Overcharged.ff",missing))return;
+    if(!std::filesystem::is_regular_file(win_paths::extended(std::filesystem::path(folder)/"T7Overcharged.ff"),missing))return;
     if(released.exchange(true))return;
     log("LUA DIAGNOSTIC %s ships a T7Overcharged runtime",folder.c_str());
     release_lua_chunk_hook();
@@ -3241,7 +3272,7 @@ std::string provider_for(const std::string& resource,const std::vector<WorkshopD
     if(!stack_logic::safe_resource(resource))return {};
     for(const auto& m:selected) {
         std::error_code ec;
-        if(std::filesystem::is_regular_file(std::filesystem::path(m.zone_directory)/resource,ec))return m.publisher_id;
+        if(std::filesystem::is_regular_file(win_paths::extended(std::filesystem::path(m.zone_directory)/resource),ec))return m.publisher_id;
     }
     return {};
 }
@@ -3332,7 +3363,22 @@ void assets_hook(ZoneInfo* zones,unsigned count,int sync,int suppress) {
         log("PLAN no mod is active; the applied stack (%zu mods) loads once BO3 loads its settings mod",applied.size());
     const auto has_zone=[](const auto& mod,const char* name) {
         std::error_code ec;
-        return std::filesystem::is_regular_file(std::filesystem::path(mod.zone_directory)/(std::string(name)+".ff"),ec);
+        return std::filesystem::is_regular_file(win_paths::extended(std::filesystem::path(mod.zone_directory)/(std::string(name)+".ff")),ec);
+    };
+    const auto game_root=base?engine_image::path(base).parent_path():std::filesystem::path{};
+    const auto has_stock_zone=[&](const char* name) {
+        if(!name || !*name || game_root.empty())return false;
+        std::error_code ec;
+        return std::filesystem::is_regular_file(win_paths::extended(game_root/"zone"/(std::string(name)+".ff")),ec);
+    };
+    const auto extra_companions=[](const auto& mod) {
+        std::vector<std::string> extra;
+        for(const char* base_z:{"core_mod","zm_mod"}) {
+            if(auto paks=xpak_dependency_registry.captured_paks(mod.publisher_id,base_z)) {
+                for(auto& pak:*paks)if(stack_logic::companion_zone(pak))extra.push_back(std::move(pak));
+            }
+        }
+        return extra;
     };
     // Publish an immutable per-selection table before the engine loads or
     // unloads zones. Duplicate definitions obey ON 1, ON 2, ... across phases.
@@ -3346,7 +3392,7 @@ void assets_hook(ZoneInfo* zones,unsigned count,int sync,int suppress) {
         priority_table.store(std::move(table));
     }
     priority_reports.store(0);
-    stack_logic::ZonePlan plan({zones,count},selected,has_zone,[](const auto& m){return m.publisher_id;});
+    stack_logic::ZonePlan plan({zones,count},selected,has_zone,[](const auto& m){return m.publisher_id;},has_stock_zone,extra_companions);
     // Each load batch supplies fresh source lists. Old unions stay alive only
     // for the engine's existing asset stashes, never as input to a new stack.
     {
@@ -3369,6 +3415,8 @@ void assets_hook(ZoneInfo* zones,unsigned count,int sync,int suppress) {
     for(const auto& mod:selected)remember_stream_provider(mod);
     log("PLAN requested=%u packages=%zu providers=%zu",count,plan.zones.size(),selected.size());
     load_assets(plan.zones.data(),static_cast<unsigned>(plan.zones.size()),sync,suppress);
+    if(mod_load_state && *mod_load_state==0 && mod_assets_busy && !mod_assets_busy())
+        run_stream_reindex();
 }
 int try_hook(const char* name,int flags,const void* buffer) {
     log("TRY %.63s flags=%x buffer=%p",name,flags,buffer);
@@ -3393,6 +3441,8 @@ AssetEntry* asset_hook(AssetEntry* entry,int allow) {
     try {combine_precache(entry);}
     catch(const std::exception& error){load_error(error.what());return nullptr;}
     capture_composition_source(entry);
+    if(entry->type==xpak_dependencies::zone_info_asset_type && entry->header)
+        xpak_dependency_registry.capture_zone_info(current_extra,current_zone,entry->header);
     // Boot-time stock UI zones load before Stack runs, so their Lua is never
     // seen as a stock zone load. The entry a provider's module is about to
     // displace is that stock copy while it still belongs to a stock zone.
@@ -3449,7 +3499,7 @@ AssetEntry* asset_hook(AssetEntry* entry,int allow) {
             std::string provider=current_extra;
             if(provider.empty())for(const auto& m:snapshot_stack()) {
                 std::error_code ec;
-                if(std::filesystem::is_regular_file(std::filesystem::path(m.zone_directory)/(current_zone+".ff"),ec)){provider=m.publisher_id;break;}
+                if(std::filesystem::is_regular_file(win_paths::extended(std::filesystem::path(m.zone_directory)/(current_zone+".ff")),ec)){provider=m.publisher_id;break;}
             }
             if(!provider.empty()) {
                 auto copy=std::make_shared<HudModule>(HudModule{provider,std::string(raw->buffer,raw->length)});
@@ -4264,14 +4314,14 @@ std::filesystem::path provider_storage_folder(const std::string& provider) {
         if(players.empty())continue;
         // A Workshop item's zone folder is its content folder; a local mod's
         // is <content>/zone. The content field can name neither.
-        for(const auto& candidate:{content,zone,std::filesystem::path(zone).parent_path().string()})
+        for(const auto& candidate:{content,zone,win_paths::utf8(std::filesystem::path(zone).parent_path())})
             if(folder.empty())folder=provider_storage::folder(players,candidate,mod.publisher_id);
     }
     if(folder.empty() && provider_storage_reports.insert("folder:"+provider).second)
         log("STORAGE provider=%s keeps the live save: its save folder could not be determined (content=%s zone=%s)",
             provider.c_str(),content.c_str(),zone.c_str());
     else if(!folder.empty() && provider_storage_reports.insert("found:"+provider).second)
-        log("STORAGE provider=%s uses its own save folder %s",provider.c_str(),folder.string().c_str());
+        log("STORAGE provider=%s uses its own save folder %s",provider.c_str(),win_paths::utf8(folder).c_str());
     if(provider_storage_folders.size()<256)provider_storage_folders[provider]=folder;
     return folder;
 }
@@ -5171,14 +5221,60 @@ uintptr_t clientfield_check_hook(int client_value) {
 // Diagnostic only: protected Lua calls that fail are logged (bounded), so a
 // blank or broken menu leaves its Lua error in bo3_stack.log, with the modules
 // that were loading on this thread when it was raised.
+void sv_frame_hook(int msec) {
+    if(deferred_script_drop.is_pending()) {
+        Sleep(1);
+        return;
+    }
+    native_sv_frame(msec);
+}
+void com_frame_try_block_hook() {
+    char drop_message[script_terminal_recovery::DeferredDrop::message_capacity];
+    if(native_game_error && deferred_script_drop.consume(drop_message,sizeof(drop_message))) {
+        log("SCRIPT TERMINAL RECOVERY executing deferred ERR_DROP on main thread: %s",drop_message);
+        native_game_error("bo3_stack",0,2,"%s",drop_message);
+    }
+    if(stream_reindex_pending.load(std::memory_order_relaxed) &&
+       mod_load_state && *mod_load_state==0 && mod_assets_busy && !mod_assets_busy())
+        run_stream_reindex();
+    native_com_frame_try_block();
+}
 void terminal_error_hook(int instance,const char* message) {
     report_script_error(instance,message,true);
+    if(base && (instance==0 || instance==1)) {
+        const uint32_t ptr_rva=instance==0?scrvar_expansion::variables_ptr_rva():scrvar_expansion::client_variables_ptr_rva();
+        const auto* pool=*reinterpret_cast<const scrvar_expansion::ScrVar* const*>(base+ptr_rva);
+        const bool expanded=expanded_scrvars.active.load(std::memory_order_acquire);
+        const uint32_t limit=instance==0?
+            (expanded?scrvar_expansion::expanded_slots:scrvar_expansion::original_slots):
+            (expanded?scrvar_expansion::client_expanded_slots:scrvar_expansion::client_original_slots);
+        if(pool) {
+            char summary_text[384]{};
+            const auto summary=script_terminal_recovery::summarize_pool(pool,limit);
+            script_terminal_recovery::format_pool_summary(summary,summary_text,sizeof(summary_text));
+            log("SCRVAR TERMINAL SUMMARY instance=%d %s",instance,summary_text);
+        }
+    }
     if(native_game_error && base) {
         const uint8_t developer=*reinterpret_cast<const uint8_t*>(base+scrvar_expansion::developer_rva());
         if(developer==0) {
             const bool fatal_client=(instance==1 && *reinterpret_cast<const int32_t*>(base+scrvar_expansion::setjmp_depth_rva()+4)<0);
             if(instance==0 || fatal_client) {
-                native_game_error("bo3_stack",0,2,"Script terminal error (instance %d): %s",instance,message?message:"<null>");
+                if(script_terminal_recovery_ready.load(std::memory_order_acquire) &&
+                   native_sys_is_main_thread && !native_sys_is_main_thread()) {
+                    deferred_script_drop.record(instance,message);
+                    if(instance==0)
+                        *reinterpret_cast<uint8_t*>(base+scrvar_expansion::block_execution_rva())=1;
+                    void* const jb=script_terminal_recovery::active_tls_jmp_buf(native_tls_get);
+                    if(jb && native_longjmp && native_unwind_scoped_cs) {
+                        log("SCRIPT TERMINAL RECOVERY unwinding server/worker thread via TLS jmp_buf=%p (instance=%d)",jb,instance);
+                        native_unwind_scoped_cs();
+                        native_longjmp(jb,script_terminal_recovery::longjmp_error_status);
+                    }
+                    log("SCRIPT TERMINAL RECOVERY deferred ERR_DROP to main thread without TLS jmp_buf (instance=%d)",instance);
+                } else {
+                    native_game_error("bo3_stack",0,2,"Script terminal error (instance %d): %s",instance,message?message:"<null>");
+                }
             }
         }
     }
@@ -5554,9 +5650,10 @@ void activate_material_expansion(const game_build::Profile& profile) {
     };
     // Diagnostic: with debug_materials_extended_first next to this DLL,
     // ordinary loads use extended material IDs. Checked before pausing threads.
-    wchar_t self[MAX_PATH]{};std::error_code missing;
-    const bool debug_front=GetModuleFileNameW(module,self,MAX_PATH) &&
-        std::filesystem::exists(std::filesystem::path(self).parent_path()/L"debug_materials_extended_first",missing);
+    std::wstring self(32768,L'\0');std::error_code missing;
+    const auto self_len=GetModuleFileNameW(module,self.data(),static_cast<DWORD>(self.size()));
+    const bool debug_front=self_len && self_len<self.size() && (self.resize(self_len),
+        std::filesystem::exists(win_paths::extended(std::filesystem::path(self).parent_path()/L"debug_materials_extended_first"),missing));
     const auto deadline=GetTickCount64()+5000;
     const char* last="none";
     while(GetTickCount64()<deadline) {
@@ -6371,9 +6468,10 @@ WeaponPass model_pass(const char*& last) {
     auto& pool=reinterpret_cast<asset_capacity::Pool*>(base+game_build::addresses.asset_pools)[4];
     // Diagnostic: with debug_models_extended_first next to this DLL, ordinary
     // stacks load into the extended indices. Checked before pausing threads.
-    wchar_t self[MAX_PATH]{};std::error_code missing;
-    const bool debug_front=GetModuleFileNameW(module,self,MAX_PATH) &&
-        std::filesystem::exists(std::filesystem::path(self).parent_path()/L"debug_models_extended_first",missing);
+    std::wstring self(32768,L'\0');std::error_code missing;
+    const auto self_len=GetModuleFileNameW(module,self.data(),static_cast<DWORD>(self.size()));
+    const bool debug_front=self_len && self_len<self.size() && (self.resize(self_len),
+        std::filesystem::exists(win_paths::extended(std::filesystem::path(self).parent_path()/L"debug_models_extended_first"),missing));
     WeaponPass result=WeaponPass::transient;
     {
         native_compat::PausedThreads threads;
@@ -6493,9 +6591,11 @@ WeaponPass scrvar_pass(const char*& last) {
         log("SCRVAR EXPANSION debug: extended variable IDs %u-%u are used first",scrvar_expansion::original_slots,
             scrvar_expansion::expanded_slots-1);
     if(result==WeaponPass::ready)
-        log("SCRVAR EXPANSION ready instructions=%zu slots=%u->%u pool=%p near_bitmap=%p remapped_sentinels=%zu",
+        log("SCRVAR EXPANSION ready instructions=%zu server_slots=%u->%u client_slots=%u->%u pool=%p client_pool=%p near_bitmap=%p remapped_sentinels=%zu+%zu",
             expanded_scrvars.edits.size(),scrvar_expansion::original_slots,scrvar_expansion::expanded_slots,
-            expanded_scrvars.pool,expanded_scrvars.near_bitmap,expanded_scrvars.remapped_sentinels);
+            scrvar_expansion::client_original_slots,scrvar_expansion::client_expanded_slots,
+            expanded_scrvars.pool,expanded_scrvars.client_pool,expanded_scrvars.near_bitmap,
+            expanded_scrvars.remapped_sentinels,expanded_scrvars.client_remapped_sentinels);
     else if(result==WeaponPass::refused)
         log("SCRVAR EXPANSION refused (%s) guard=%x error=%d rva=%x rollback_ok=%d",last,expanded_scrvars.failed_guard,
             static_cast<int>(expanded_scrvars.transaction.error),expanded_scrvars.transaction.failed_rva,
@@ -6512,9 +6612,10 @@ WeaponPass scrvar_pass(const char*& last) {
 }
 void activate_scrvar_expansion(const game_build::Profile& profile) {
     const bool legacy=&profile==&game_build::legacy;
-    wchar_t self[MAX_PATH]{};std::error_code missing;
-    scrvar_extended_first=GetModuleFileNameW(module,self,MAX_PATH) &&
-        std::filesystem::exists(std::filesystem::path(self).parent_path()/L"debug_scrvars_extended_first",missing);
+    std::wstring self(32768,L'\0');std::error_code missing;
+    const auto self_len=GetModuleFileNameW(module,self.data(),static_cast<DWORD>(self.size()));
+    scrvar_extended_first=self_len && self_len<self.size() && (self.resize(self_len),
+        std::filesystem::exists(win_paths::extended(std::filesystem::path(self).parent_path()/L"debug_scrvars_extended_first"),missing));
     try {
         if(!expanded_scrvars.prepare(base,legacy)) {
             log("SCRVAR EXPANSION unavailable: pool or near bitmap could not be prepared; native %u kept",
@@ -6680,22 +6781,28 @@ DWORD WINAPI start(void*) {
     static stack_status::SharedDetails details(GetCurrentProcessId());
     struct ReportFailure { bool ready=false;~ReportFailure(){if(!ready && signals.failed)SetEvent(signals.failed);} } report;
     const auto fail=[&](LONG code,const std::string& message){details.publish(code,message);log("REFUSED code=%ld %s",code,message.c_str());return static_cast<DWORD>(code);};
+    try {
     if(!signals)return fail(12,"Windows could not create startup signals. Restart BO3 and try again.");
-    wchar_t path[32768]; GetModuleFileNameW(module,path,32768);
-    const auto log_path=std::filesystem::path(path).parent_path()/L"bo3_stack.log";
+    std::wstring module_path(32768,L'\0');
+    const auto module_len=GetModuleFileNameW(module,module_path.data(),static_cast<DWORD>(module_path.size()));
+    if(!module_len || module_len>=module_path.size())
+        return fail(13,"Cannot locate bo3_stack.dll's installed folder. Restart BO3 and try again.");
+    module_path.resize(module_len);
+    const auto log_path=std::filesystem::path(module_path).parent_path()/L"bo3_stack.log";
+    const auto ext_log_path=win_paths::extended(log_path);
     uintmax_t rotated{};
     if(!logfile) {
         // A log from earlier sessions over 16 MiB becomes bo3_stack.previous.log
         // (replacing the older one), so the folder keeps two bounded files.
         std::error_code error;
-        const auto existing=std::filesystem::file_size(log_path,error);
+        const auto existing=std::filesystem::file_size(ext_log_path,error);
         if(!error && log_limits::should_rotate(existing)) {
-            const auto previous=log_path.parent_path()/L"bo3_stack.previous.log";
+            const auto previous=win_paths::extended(log_path.parent_path()/L"bo3_stack.previous.log");
             std::filesystem::remove(previous,error);
-            std::filesystem::rename(log_path,previous,error);
+            std::filesystem::rename(ext_log_path,previous,error);
             if(!error)rotated=existing;
         }
-        logfile=_wfsopen(log_path.c_str(),L"a",_SH_DENYNO);
+        logfile=_wfsopen(ext_log_path.c_str(),L"a",_SH_DENYNO);
     }
     if(!logfile)return fail(13,"Cannot write bo3_stack.log in the loader's installed folder. Check that this folder is writable, then restart BO3.");
     base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -6707,11 +6814,14 @@ DWORD WINAPI start(void*) {
     const auto launcher_path=engine_image::launcher();
     if(game_path.empty())return fail(1,"Cannot locate the running BO3 executable file. No game patches were applied.");
     const auto observed_hash=build_identity::sha256(game_path);
+    if(observed_hash.empty())
+        return fail(1,"Cannot read the running BO3 executable file to verify its build ("+win_paths::utf8(game_path)+
+            "). No game patches were applied. Check file permissions and path access, then restart BO3.");
     const auto profile=game_build::find(observed_hash);
     std::error_code same_file;
-    const bool client=!launcher_path.empty() && !std::filesystem::equivalent(launcher_path,game_path,same_file);
-    if(client)log("CLIENT launcher=%s sha256=%s engine=%s",launcher_path.string().c_str(),
-        build_identity::sha256(launcher_path).c_str(),game_path.string().c_str());
+    const bool client=!launcher_path.empty() && !std::filesystem::equivalent(win_paths::extended(launcher_path),win_paths::extended(game_path),same_file);
+    if(client)log("CLIENT launcher=%s sha256=%s engine=%s",win_paths::utf8(launcher_path).c_str(),
+        build_identity::sha256(launcher_path).c_str(),win_paths::utf8(game_path).c_str());
     log("BUILD SHA-256=%s profile=%s",observed_hash.c_str(),profile?profile->steam_build:"unsupported");
     if(!profile)return fail(1,game_build::unsupported_message(observed_hash)+(client?
         "\n\nThis game was started through a community client. Workshop Stack works under a client only when it runs one of "
@@ -6896,6 +7006,31 @@ DWORD WINAPI start(void*) {
             scrvar_expansion::terminal_error_entry_size,reinterpret_cast<void*>(&terminal_error_hook),reinterpret_cast<void**>(&native_terminal_error)};
         if(entry_ok(scr_term_err,"script terminal error"))active_hooks.push_back(scr_term_err);
         else log("SCRIPT TERMINAL ERROR guard unavailable: Scr_TerminalError entry changed");
+        {
+            namespace str=script_terminal_recovery;
+            const bool legacy_rec=profile==&game_build::legacy;
+            const auto& rec=str::profile_for(legacy_rec);
+            auto read_rec=[&](uint32_t rva,void* out,size_t size){return read_memory(base+rva,out,size);};
+            uint32_t failed_rec_rva=0;
+            const HookSpec sv_frame_spec{rec.sv_frame_rva,str::sv_frame_entry,str::sv_frame_entry_size,
+                reinterpret_cast<void*>(&sv_frame_hook),reinterpret_cast<void**>(&native_sv_frame)};
+            const HookSpec com_frame_spec{rec.com_frame_try_block_rva,str::com_frame_try_block_entry,str::com_frame_try_block_entry_size,
+                reinterpret_cast<void*>(&com_frame_try_block_hook),reinterpret_cast<void**>(&native_com_frame_try_block)};
+            if(!str::verify_call_targets(legacy_rec,read_rec,&failed_rec_rva)) {
+                log("SCRIPT TERMINAL RECOVERY unavailable: native call target changed at rva=%x",failed_rec_rva);
+            } else if(entry_ok(sv_frame_spec,"SV_Frame") && entry_ok(com_frame_spec,"Com_Frame_Try_Block")) {
+                native_sys_is_main_thread=reinterpret_cast<str::SysIsMainThreadFn>(base+rec.sys_is_main_thread_rva);
+                native_tls_get=reinterpret_cast<str::TlsGetFn>(base+rec.tls_get_rva);
+                native_unwind_scoped_cs=reinterpret_cast<str::UnwindScopedCsFn>(base+rec.unwind_scoped_cs_rva);
+                native_longjmp=reinterpret_cast<str::NativeLongjmpFn>(base+rec.native_longjmp_rva);
+                active_hooks.push_back(sv_frame_spec);
+                active_hooks.push_back(com_frame_spec);
+                script_terminal_recovery_ready.store(true,std::memory_order_release);
+                log("SCRIPT TERMINAL RECOVERY ready sv_frame=%x com_frame_try_block=%x",rec.sv_frame_rva,rec.com_frame_try_block_rva);
+            } else {
+                log("SCRIPT TERMINAL RECOVERY unavailable: SV_Frame or Com_Frame_Try_Block entry changed");
+            }
+        }
     } else {
         wire_protocol_expanded.store(false,std::memory_order_release);
     }
@@ -7093,9 +7228,14 @@ DWORD WINAPI start(void*) {
         if(status!=MH_OK){log("ERROR native hook %s",MH_StatusToString(status));MH_Uninitialize();rollback();return fail(10,"A native game hook could not be created. See bo3_stack.log for the hook error, then restart BO3.");}
     }
     if(MH_EnableHook(MH_ALL_HOOKS)!=MH_OK){MH_DisableHook(MH_ALL_HOOKS);MH_Uninitialize();rollback();return fail(11,"A native game hook could not be activated. Restart BO3 before retrying.");}
-    if(!t7_adapter.start()) {
-        MH_DisableHook(MH_ALL_HOOKS);MH_Uninitialize();rollback();
-        return fail(14,"Windows could not register native-module compatibility notifications. Restart BO3 before retrying.");
+    const bool t7_notify_ok=t7_adapter.start();
+    if(!t7_notify_ok) {
+        if(win_paths::is_wine()) {
+            log("T7 COMPAT DLL load notifications unavailable under Wine; continuing without Scroptss 3.04 repair");
+        } else {
+            MH_DisableHook(MH_ALL_HOOKS);MH_Uninitialize();rollback();
+            return fail(14,"Windows could not register native-module compatibility notifications. Restart BO3 before retrying.");
+        }
     }
     page_owner_hooked.store(page_owner_ok,std::memory_order_release);
     report_t7();
@@ -7149,10 +7289,15 @@ DWORD WINAPI start(void*) {
     }
     capture_stock_objectives();
     capture_stock_gametype_settings();
-    log("HOOKS ready with native compatibility; T7 load notifications active");
+    log("HOOKS ready with native compatibility; T7 load notifications %s",t7_notify_ok?"active":"unavailable (Wine)");
     details.publish(1,"BO3 Workshop Stack is ready.");
     report.ready=true;SetEvent(signals.ready);
     return 0;
+    } catch(const std::exception& error) {
+        return fail(1,std::string("Unexpected startup exception: ")+error.what());
+    } catch(...) {
+        return fail(1,"Unexpected startup exception.");
+    }
 }
 }
 // HavokScript's package.loadlib calls this only after the user's mod activation.
@@ -7172,7 +7317,7 @@ extern "C" __declspec(dllexport) int BO3Stack_Initialize(void* vm) {
         const auto fallback=result==WAIT_TIMEOUT?"Startup timed out. Restart BO3; if using T7, wait until it is fully loaded before activating Workshop Stack. See bo3_stack.log in this mod's folder.":"Startup failed before diagnostic details were available. Restart BO3 and check bo3_stack.log in this mod's folder.";
         // A Windows dialog works even on a rejected/downpatched executable,
         // where calling hard-coded Lua functions or writing VM objects is unsafe.
-        MessageBoxA(nullptr,message.empty()?fallback:message.c_str(),"BO3 Workshop Stack - startup failed",MB_OK|MB_ICONERROR|MB_TASKMODAL);
+        win_paths::show_error_box(message.empty()?fallback:message.c_str(),"BO3 Workshop Stack - startup failed");
         return 0;
     }
     *lua_runtime::top(vm)++=lua_runtime::Object{1,0,1};

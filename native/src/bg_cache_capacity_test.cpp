@@ -380,10 +380,107 @@ void run_fx() {
     std::cout << "Networked fx grows to 1,000 rows with indexes in eventParm and a compatible checksum.\n";
 }
 
+struct WineBlockedAboveOs {
+    struct Region {
+        uintptr_t begin, end;
+        DWORD state;
+    };
+    std::vector<Region> regions;
+    mutable std::vector<uintptr_t> granted;
+
+    bool query(uintptr_t address, MEMORY_BASIC_INFORMATION& info) const noexcept {
+        for(const auto& r : regions) {
+            if(address >= r.begin && address < r.end) {
+                const uintptr_t page = address & ~uintptr_t{0xfff};
+                info = {};
+                info.BaseAddress = reinterpret_cast<void*>(page);
+                info.RegionSize = r.end - page;
+                info.State = r.state;
+                return true;
+            }
+        }
+        return false;
+    }
+    bool available(uintptr_t at, size_t bytes) const noexcept {
+        const uintptr_t end = at + ((bytes + 0xfff) & ~size_t{0xfff});
+        for(const auto& r : regions) {
+            if(at >= r.begin && end <= r.end && r.state == MEM_FREE)return true;
+        }
+        return false;
+    }
+    void* fixed(uintptr_t at, size_t bytes, DWORD) const noexcept {
+        if((at % near_memory::granularity) != 0 || !available(at, bytes))return nullptr;
+        granted.push_back(at);
+        return reinterpret_cast<void*>(at);
+    }
+    void* bounded(uintptr_t lowest, uintptr_t highest_end, size_t bytes, DWORD) const noexcept {
+        const size_t span = (bytes + 0xfff) & ~size_t{0xfff};
+        for(uintptr_t at = lowest; at + span - 1 <= highest_end; at += near_memory::granularity) {
+            if(available(at, bytes)) {
+                granted.push_back(at);
+                return reinterpret_cast<void*>(at);
+            }
+        }
+        return nullptr;
+    }
+    void release(void*) const noexcept {}
+};
+
+void run_wine_below_image() {
+    constexpr uintptr_t wine_image = 0x140000000ull;
+    WineBlockedAboveOs os;
+    os.regions = {
+        {0x00010000ull, 0x100000000ull, MEM_COMMIT},
+        {0x100000000ull, wine_image, MEM_FREE},
+        {wine_image, wine_image + 0x80000000ull, MEM_COMMIT},
+    };
+
+    for(const bool legacy : {false, true}) {
+        bg_cache_capacity::State bg;
+        check(bg.prepare_with(os, wine_image, legacy), "Wine below-image client FX prepare failed");
+        const auto storage_addr = reinterpret_cast<uintptr_t>(bg.storage);
+        check(storage_addr >= 0x100000000ull && storage_addr + bg_cache_capacity::storage_size <= wine_image,
+            "Wine client FX storage was not placed in free [0x100000000, 0x140000000) window");
+        for(const auto& site : bg_cache_capacity::relocations) {
+            const uint32_t rva = legacy ? site.legacy : site.current;
+            const auto it = std::find_if(bg.edits.begin(), bg.edits.end(),
+                [&](const weapon_patch::Edit& e) { return e.rva == rva; });
+            check(it != bg.edits.end(), "Missing client FX relocation edit");
+            int32_t disp{};
+            memcpy(&disp, it->replacement.data() + 3, sizeof(disp));
+            check(disp < 0, "Below-image client FX displacement must be negative");
+            const int64_t origin = static_cast<int64_t>(wine_image) +
+                static_cast<int64_t>(site.relative ? uintptr_t{rva} + 7 : bg_cache_capacity::original_root);
+            check(origin + disp == static_cast<int64_t>(storage_addr + site.storage_offset),
+                "Below-image client FX signed displacement did not resolve to target");
+        }
+    }
+
+    fx_capacity::State fx;
+    check(fx.prepare_with(os, wine_image), "Wine below-image networked FX prepare failed");
+    const auto fx_addr = reinterpret_cast<uintptr_t>(fx.storage);
+    check(fx_addr >= 0x100000000ull && fx_addr + fx_capacity::storage_size <= wine_image,
+        "Wine networked FX storage was not placed in free [0x100000000, 0x140000000) window");
+    for(const auto& site : fx_capacity::relocations) {
+        const auto it = std::find_if(fx.edits.begin(), fx.edits.end(),
+            [&](const weapon_patch::Edit& e) { return e.rva == site.rva; });
+        check(it != fx.edits.end(), "Missing networked FX relocation edit");
+        int32_t disp{};
+        memcpy(&disp, it->replacement.data() + 3, sizeof(disp));
+        check(disp < 0, "Below-image networked FX displacement must be negative");
+        const int64_t origin = static_cast<int64_t>(wine_image) +
+            static_cast<int64_t>(site.relative ? uintptr_t{site.rva} + 7 : fx_capacity::original_root);
+        check(origin + disp == static_cast<int64_t>(fx_addr + site.storage_offset),
+            "Below-image networked FX signed displacement did not resolve to target");
+    }
+    std::cout << "Wine/Proton 0x140000000 below-image BG-cache and networked FX relocations passed.\n";
+}
+
 int main() {
     try {
         run();
         run_fx();
+        run_wine_below_image();
         return 0;
     } catch(const std::exception& error) {
         std::cerr << error.what() << '\n';

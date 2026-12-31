@@ -197,10 +197,62 @@ void run(bool legacy) {
     VirtualFree(reinterpret_cast<void*>(image), 0, MEM_RELEASE);
 }
 
+void run_wine_below_image() {
+    struct WineOs {
+        struct Region {uintptr_t begin, end; DWORD state;};
+        std::vector<Region> regions;
+        bool query(uintptr_t address, MEMORY_BASIC_INFORMATION& info) const noexcept {
+            for(const auto& r : regions)if(address >= r.begin && address < r.end) {
+                const auto page = address & ~uintptr_t{0xfff};
+                info = {};info.BaseAddress = reinterpret_cast<void*>(page);
+                info.RegionSize = r.end - page;info.State = r.state;return true;
+            }
+            return false;
+        }
+        bool available(uintptr_t at, size_t bytes) const noexcept {
+            const auto end = at + ((bytes + 0xfff) & ~size_t{0xfff});
+            for(const auto& r : regions)if(at >= r.begin && end <= r.end && r.state == MEM_FREE)return true;
+            return false;
+        }
+        void* fixed(uintptr_t at, size_t bytes, DWORD) const noexcept {
+            return (at % near_memory::granularity) == 0 && available(at, bytes) ? reinterpret_cast<void*>(at) : nullptr;
+        }
+        void* bounded(uintptr_t lowest, uintptr_t highest_end, size_t bytes, DWORD) const noexcept {
+            const auto span = (bytes + 0xfff) & ~size_t{0xfff};
+            for(auto at = lowest; at + span - 1 <= highest_end; at += near_memory::granularity)
+                if(available(at, bytes))return reinterpret_cast<void*>(at);
+            return nullptr;
+        }
+        void release(void*) const noexcept {}
+    };
+    constexpr uintptr_t wine_base = 0x140000000ull;
+    WineOs os;
+    os.regions = {
+        {0x00010000ull, 0x100000000ull, MEM_COMMIT},
+        {0x100000000ull, wine_base, MEM_FREE},
+        {wine_base, wine_base + 0x80000000ull, MEM_COMMIT},
+    };
+    for(const bool legacy : {false, true}) {
+        const auto* table = xpak_slots::allocate_table_with(os, wine_base, legacy);
+        const auto owned = reinterpret_cast<uintptr_t>(table);
+        check(table != nullptr && owned >= 0x100000000ull && owned + xpak_slots::slots * xpak_slots::row_size <= wine_base,
+            "Wine below-image XPAK slot table placement failed");
+        for(const auto& site : xpak_slots::sites)if(site.kind == Kind::table) {
+            const auto rva = xpak_slots::rva_of(site, legacy);
+            unsigned char disp_bytes[4]{};
+            xpak_slots::relative(disp_bytes, owned + site.table_offset, wine_base + rva + 7);
+            int32_t disp{};memcpy(&disp, disp_bytes, 4);
+            check(disp < 0 && static_cast<int64_t>(wine_base + rva + 7) + disp == static_cast<int64_t>(owned + site.table_offset),
+                "Wine below-image XPAK table RIP displacement failed");
+        }
+    }
+}
+
 int main() {
     try {
         run(true);
         run(false);
+        run_wine_below_image();
         std::cout << "XPAK slots grow to 128 on both Steam profiles; every slot reader and writer uses the full slot.\n";
         return 0;
     } catch(const std::exception& error) {

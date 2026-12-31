@@ -42,13 +42,38 @@ public:
             bank==17?base+13*bitmap_bytes+4*counter_bytes:
             bank==18?base+13*bitmap_bytes+4*counter_bytes+queue_bytes:0;
     }
+    static constexpr size_t rounded_table_bytes=(table_bytes+0xffff)&~size_t{0xffff};
+    template<class Os>
+    static unsigned char* allocate_tables_with(const Os& os,uintptr_t image) noexcept {
+        if(!image)return nullptr;
+        if(image<=UINTPTR_MAX-0x70000000) {
+            if(auto* memory=static_cast<unsigned char*>(
+                    near_memory::allocate_with(os,image+0x20000000,image+0x70000000,image+0x70000000,
+                                               rounded_table_bytes,MEM_RESERVE|MEM_COMMIT))) {
+                return memory;
+            }
+        }
+        constexpr uintptr_t image_span=0x1fc00000;
+        constexpr uintptr_t reach=0x7e000000;
+        if(image>UINTPTR_MAX-image_span)return nullptr;
+        const uintptr_t origin_min=image;
+        const uintptr_t origin_max=image+image_span;
+        const uintptr_t low=origin_max>reach
+            ?std::max<uintptr_t>(near_memory::granularity,origin_max-reach)
+            :near_memory::granularity;
+        const uintptr_t limit=origin_min<=UINTPTR_MAX-reach
+            ?origin_min+reach
+            :(UINTPTR_MAX&~(near_memory::granularity-1));
+        if(limit<=low || rounded_table_bytes>=limit-low)return nullptr;
+        return static_cast<unsigned char*>(
+            near_memory::allocate_with(os,low,limit-rounded_table_bytes,limit,rounded_table_bytes,MEM_RESERVE|MEM_COMMIT));
+    }
     bool prepare(uintptr_t image) noexcept {
-        if(image_ || !image || image>UINTPTR_MAX-0x70000000)return false;
-        constexpr auto rounded=(table_bytes+0xffff)&~size_t{0xffff};
-        tables_=static_cast<unsigned char*>(near_memory::allocate(image+0x20000000,image+0x70000000,image+0x70000000,rounded));
+        if(image_ || !image)return false;
+        tables_=allocate_tables_with(near_memory::Windows{},image);
         if(!tables_)return false;
         extra_.reset(new(std::nothrow) unsigned char[(slots-original_slots)*stride]{});
-        if(!extra_)return false;
+        if(!extra_){VirtualFree(tables_,0,MEM_RELEASE);tables_=nullptr;return false;}
         image_=image;return true;
     }
     bool activate(const asset_capacity::Pool& pool) noexcept {

@@ -1,18 +1,15 @@
-[h1]BO3 Workshop Stack (Experimental) — 1.2.9[/h1]
+[h1]BO3 Workshop Stack (Experimental) — 1.3.0[/h1]
 Load and manage multiple subscribed Black Ops III Workshop mods from BO3's MODS menu. No separate launcher is needed.
 
 [b]Bugs, feature requests, and setup help: [url=https://github.com/BKPatt/BO3-Workshop-Stack-Issues/issues/new/choose]open a GitHub issue[/url]. Please use GitHub instead of Workshop comments for reports so they can be tracked.[/b]
 [url=https://www.patreon.com/DejaBOOMcya]Optional monthly support on Patreon[/url] helps with development and testing. Reporting bugs and requesting features stay free. Workshop comments remain open for discussion and feedback.
 
-[h2]New in 1.2.9 & 1.2.8[/h2]
+[h2]New in 1.3.0[/h2]
 [list]
-[*][b]1.2.9 hotfix:[/b] fixed [b]"Lua State 'LUI': Out of memory"[/b] when applying mods into the stack or loading character packs + ZM Bots (regression in 1.2.8).
-[*]Round 3–4 "Connection Interrupted" freeze with 18-player, bot and character stacks: server script variable limit raised 4x (130,000 to 524,288 slots).
-[*]All-around Enhancement 4.2.0: weapon left arm hides during perk drinks, and stacked HUD/pause menus no longer lose widgets or freeze.
-[*]Vanilla online Zombies works while Workshop Stack has 0 mods applied or is turned off; expanded network formats activate automatically when a stack is applied.
-[*]Custom-map "Clientfield mismatch" fixed across all clientfield sets when stacking mods (such as Night Fever + Console/Electric Cherry mods).
-[*]Pre-2023 Steam executable ([b]10631950[/b]) used by BOIII/Ezz setups supported alongside [b]24784313[/b] and [b]21201493[/b], including [b]boiii_players[/b] presets.
-[*]Applying a stack that keeps the active settings mod (such as AAE + Killfeed after AAE alone) no longer stops on missing [b]en_zm_mod[/b].
+[*][b]Round 18–21 crash fix for 18-player, bot & character stacks (GitHub #55):[/b] server script variables raised 32x (130,000 to [b]4,194,304[/b] slots, 256 MiB outside PMem) and client script variables raised ~4x (65,000 to [b]262,144[/b] slots), with safe main-thread lobby recovery if any mod triggers a fatal server script error.
+[*][b]Gun & weapon-pack texture streaming fixed:[/b] per-mod XPAK dependencies are preserved across stacked mods, companion weapon-pool fastfiles/XPAKs (such as [b]ritz_pool_*[/b], [b]ritz_mod_audio[/b], [b]cp_mod[/b] and [b]zm_levelcommon[/b]) load automatically, and XPAK mip streams reindex after map loads.
+[*][b]Linux (Steam Play / Proton & Wine) compatibility:[/b] fixed false "unsupported BlackOps3.exe" errors and startup crashes caused by >260-character [b]Z:\[/b] Steam paths, non-UTF-8 locales, Wine [b]\??\Z:\[/b] device paths, low image-base memory mappings, and Gamescope/Wayland modal dialogs.
+[*][b]Recent in 1.2.9 & 1.2.8:[/b] fixed [b]"Lua State 'LUI': Out of memory"[/b] on reload, AAE 4.2.0 left-arm perk drink hide + stacked HUD/pause stability, vanilla online Zombies with 0 mods applied, custom-map clientfield bit-width reconciliation, and pre-2023 build [b]10631950[/b] support.
 [/list]
 
 [h2]Highlights from 1.2.0 to 1.2.7[/h2]
@@ -20,10 +17,10 @@ Load and manage multiple subscribed Black Ops III Workshop mods from BO3's MODS 
 [*][b]Turn off in-game:[/b] [b]TURN OFF STACK[/b] in the editor unloads all mods and restores BO3's own MODS menu without restarting.
 [*][b]Component rankings & presets:[/b] choose which mod wins weapons, sounds, UI, scripts and other groups separately from load order, and save stacks as presets.
 [*][b]Script, Lua & menu composition:[/b] displaced scripts keep functions/registrations other mods need, lobby/pause rows merge across mods, and per-mod custom-class saves stay separate.
-[*][b]Expanded limits:[/b] 65,534 weapons, 65,535 zones/materials/meshes, 65,280 images, 16,384 models, 8,191 client FX, 999 networked FX, 128 XPAKs, 192-bit actor/toplayer and 160-bit scriptmover clientfields, plus package/sound memory overflow.
+[*][b]Expanded limits:[/b] 4,194,304 server / 262,144 client script variables, 65,534 weapons, 65,535 zones/materials/meshes, 65,280 images, 16,384 models, 8,191 client FX, 999 networked FX, 128 XPAKs, 192-bit actor/toplayer and 160-bit scriptmover clientfields, plus package/sound memory overflow.
 [*][b]Co-op stack sharing:[/b] friends joining your lobby adopt your stack automatically and see a notice if builds or revisions differ.
 [/list]
-Builds 24784313, 21201493 and pre-2023 10631950 are supported. Linux/Proton: expansions fall back to native limits when near memory cannot be reserved (untested on Proton).
+Builds 24784313, 21201493 and pre-2023 10631950 are supported on Windows and Linux (Steam Play / Proton & Wine).
 
 [h2]How to use[/h2]
 [olist]

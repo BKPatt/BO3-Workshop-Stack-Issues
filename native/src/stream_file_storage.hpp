@@ -23,12 +23,39 @@ public:
     Storage()=default;
     Storage(const Storage&)=delete;
     ~Storage(){if(extra_)VirtualFree(extra_,0,MEM_RELEASE);}
+    static constexpr size_t extra_bytes=(maximum_slots-native_slots)*size_t{stride};
+    template<class Os>
+    static unsigned char* allocate_extra_with(const Os& os,uintptr_t image) noexcept {
+        if(!image)return nullptr;
+        // Native iterators use pointer `<` comparisons requiring extra_ > original_.
+        if(image<=UINTPTR_MAX-0x70000000) {
+            if(auto* memory=static_cast<unsigned char*>(
+                    near_memory::allocate_with(os,image+0x20000000,image+0x70000000,image+0x70000000,
+                                               extra_bytes,MEM_RESERVE))) {
+                return memory;
+            }
+        }
+        // Secondary above-image fallback: [image + 0x1fc00000, image + 0x7e000000),
+        // then any gap immediately after BlackOps3.exe [image + 0x1d750000, image + 0x20000000).
+        if(image<=UINTPTR_MAX-0x7e000000) {
+            if(auto* memory=static_cast<unsigned char*>(
+                    near_memory::allocate_with(os,image+0x1fc00000,image+0x7e000000-extra_bytes,image+0x7e000000,
+                                               extra_bytes,MEM_RESERVE))) {
+                return memory;
+            }
+        }
+        if(image<=UINTPTR_MAX-0x20000000) {
+            if(auto* memory=static_cast<unsigned char*>(
+                    near_memory::allocate_with(os,image+0x1d750000,image+0x20000000-extra_bytes,image+0x20000000,
+                                               extra_bytes,MEM_RESERVE))) {
+                return memory;
+            }
+        }
+        return nullptr;
+    }
     bool prepare(uintptr_t image) noexcept {
-        if(original_ || !image || image>UINTPTR_MAX-0x70000000)return false;
-        constexpr size_t bytes=(maximum_slots-native_slots)*size_t{stride};
-        // Native iterators use signed pointer comparisons. Keep the extension
-        // after the original segment and within the verified near-code window.
-        extra_=static_cast<unsigned char*>(near_memory::allocate(image+0x20000000,image+0x70000000,image+0x70000000,bytes,MEM_RESERVE));
+        if(original_ || !image)return false;
+        extra_=allocate_extra_with(near_memory::Windows{},image);
         if(!extra_)return false;
         original_=image+records_rva;cursor_=reinterpret_cast<uint32_t*>(image+cursor_rva);
         ends_={original_+native_slots*stride+0x108,original_+native_slots*stride+0x128};

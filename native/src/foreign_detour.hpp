@@ -2,7 +2,10 @@
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <string_view>
+#include "win_paths.hpp"
 
 // Recognizes an entry detour that another runtime patcher installed on a game
 // function: a jump whose final destination is executable memory outside the
@@ -43,12 +46,19 @@ inline Detour inspect(uintptr_t entry,uintptr_t image_begin,uintptr_t image_end)
     }
     return {};
 }
+inline std::string_view basename(std::string_view path) noexcept {
+    const auto slash=path.find_last_of("\\/");
+    return slash==std::string_view::npos?path:path.substr(slash+1);
+}
 inline std::string module_name(uintptr_t address) {
     HMODULE owner{};
-    if(!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCSTR>(address),&owner))return "<allocated>";
-    char path[MAX_PATH]{};
-    if(!GetModuleFileNameA(owner,path,MAX_PATH))return "<module>";
-    const auto slash=strrchr(path,'\\');
-    return slash?slash+1:path;
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(address),&owner))return "<allocated>";
+    std::wstring buffer(32768,L'\0');
+    const auto length=GetModuleFileNameW(owner,buffer.data(),static_cast<DWORD>(buffer.size()));
+    if(!length || length>=buffer.size())return "<module>";
+    buffer.resize(length);
+    const auto utf8=win_paths::utf8(std::filesystem::path(buffer));
+    if(utf8.empty())return "<module>";
+    return std::string(basename(utf8));
 }
 }

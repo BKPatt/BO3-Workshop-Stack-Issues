@@ -60,9 +60,35 @@ public:
     Storage()=default;
     Storage(const Storage&)=delete;
     ~Storage(){if(extra_)VirtualFree(extra_,0,MEM_RELEASE);if(tables_)VirtualFree(tables_,0,MEM_RELEASE);}
+    template<class Os>
+    static unsigned char* allocate_tables_with(const Os& os,uintptr_t image) noexcept {
+        if(!image)return nullptr;
+        if(image<=UINTPTR_MAX-0x70000000) {
+            if(auto* memory=static_cast<unsigned char*>(
+                    near_memory::allocate_with(os,image+0x30000000,image+0x70000000,image+0x70000000,
+                                               storage_bytes,MEM_RESERVE|MEM_COMMIT))) {
+                return memory;
+            }
+        }
+        constexpr uintptr_t image_span=0x1fc00000;
+        constexpr uintptr_t reach=0x7e000000;
+        if(image>UINTPTR_MAX-image_span)return nullptr;
+        const uintptr_t origin_min=image;
+        const uintptr_t origin_max=image+image_span;
+        const uintptr_t low=origin_max>reach
+            ?std::max<uintptr_t>(near_memory::granularity,origin_max-reach)
+            :near_memory::granularity;
+        const uintptr_t limit=origin_min<=UINTPTR_MAX-reach
+            ?origin_min+reach
+            :(UINTPTR_MAX&~(near_memory::granularity-1));
+        const size_t span=(storage_bytes+0xfff)&~size_t{0xfff};
+        if(limit<=low || span>=limit-low)return nullptr;
+        return static_cast<unsigned char*>(
+            near_memory::allocate_with(os,low,limit-storage_bytes,limit,storage_bytes,MEM_RESERVE|MEM_COMMIT));
+    }
     bool prepare(uintptr_t image) {
-        if(image_ || image>UINTPTR_MAX-0x70000000)return false;
-        tables_=static_cast<unsigned char*>(near_memory::allocate(image+0x30000000,image+0x70000000,image+0x70000000,storage_bytes));
+        if(image_ || !image)return false;
+        tables_=allocate_tables_with(near_memory::Windows{},image);
         if(!tables_)return false;
         extra_=static_cast<unsigned char*>(VirtualAlloc(nullptr,extra_bytes,MEM_RESERVE,PAGE_READWRITE));
         if(!extra_){VirtualFree(tables_,0,MEM_RELEASE);tables_=nullptr;return false;}

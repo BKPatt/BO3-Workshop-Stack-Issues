@@ -27,7 +27,44 @@ inline void relative(weapon_patch::Edit& edit,unsigned offset,uintptr_t target,u
     if(offset+4>edit.size || delta<INT32_MIN || delta>INT32_MAX)throw std::runtime_error("Zone instruction out of relative reach");
     const auto value=static_cast<int32_t>(delta);memcpy(edit.replacement.data()+offset,&value,4);
 }
-// The one native loop that claims a free slot (first entry whose state is 0).
+template<class Os>
+unsigned char* allocate_storage_with(const Os& os,uintptr_t image,bool legacy=false) noexcept {
+    if(!image)return nullptr;
+    if(image<=UINTPTR_MAX-uintptr_t(INT32_MAX)) {
+        const auto preferred_limit=std::min(image+uintptr_t{0x70000000}+storage_size,image+uintptr_t(INT32_MAX));
+        if(auto* memory=static_cast<unsigned char*>(
+                near_memory::allocate_with(os,image+0x20000000,image+0x70000000,preferred_limit,
+                                           storage_size,MEM_RESERVE|MEM_COMMIT))) {
+            return memory;
+        }
+    }
+    // Every Kind::image_relative instruction uses a 64-bit base register
+    // holding `image`, where x86_64 sign-extends disp32 to 64 bits. Keep every
+    // table byte within signed 32-bit reach of both `image` and every RIP site.
+    uintptr_t max_end_rva=15;
+    for(const auto& site:zone_profile::sites) {
+        const uintptr_t rva=legacy?site.legacy:site.current;
+        if(rva+15>max_end_rva)max_end_rva=rva+15;
+    }
+    if(image>UINTPTR_MAX-max_end_rva)return nullptr;
+    const uintptr_t origin_min=image;
+    const uintptr_t origin_max=image+max_end_rva;
+    constexpr uintptr_t reach=0x7ff00000;
+    const uintptr_t low=origin_max>reach
+        ?std::max<uintptr_t>(near_memory::granularity,origin_max-reach)
+        :near_memory::granularity;
+    const uintptr_t limit=origin_min<=UINTPTR_MAX-reach
+        ?origin_min+reach
+        :(UINTPTR_MAX&~(near_memory::granularity-1));
+    const size_t span=(storage_size+0xfff)&~size_t{0xfff};
+    if(limit<=low || span>=limit-low)return nullptr;
+    return static_cast<unsigned char*>(
+        near_memory::allocate_with(os,low,limit-storage_size,limit,storage_size,MEM_RESERVE|MEM_COMMIT));
+}
+
+inline unsigned char* allocate_storage(uintptr_t image,bool legacy=false) noexcept {
+    return allocate_storage_with(near_memory::Windows{},image,legacy);
+}
 // Same RVA in both supported builds.
 inline constexpr uint32_t allocator_site=0x14251df;
 inline uintptr_t comparison(native_bridge::Code& code,uint8_t modrm,uintptr_t taken,const uint32_t* limit) {
@@ -134,10 +171,7 @@ struct State {
     }
     bool prepare(uintptr_t image,bool legacy) {
         if(storage || !code.prepare(image) || !migration.prepare())return false;
-        // Image-relative indexed operands require a positive signed DWORD RVA.
-        // Keep all table ends inside that representable range as well.
-        storage=static_cast<unsigned char*>(near_memory::allocate(image+0x20000000,image+0x70000000,
-            std::min(image+0x70000000+storage_size,image+INT32_MAX),storage_size));
+        storage=allocate_storage(image,legacy);
         if(!storage)return false;
         native_loaded=reinterpret_cast<const uint32_t*>(image+0x939197c);
         edits.reserve(std::size(zone_profile::sites));
@@ -150,9 +184,11 @@ struct State {
             case zone_profile::Kind::relative:
                 relative(edit,site.operand,table(site.table)+site.field,image+edit.rva+edit.size);break;
             case zone_profile::Kind::image_relative: {
-                const auto target=table(site.table)+site.field-image;
-                if(target>INT32_MAX || site.operand+4>edit.size)return false;
-                const auto value=static_cast<uint32_t>(target);memcpy(edit.replacement.data()+site.operand,&value,4);break;
+                const auto delta=static_cast<int64_t>(table(site.table)+site.field)-static_cast<int64_t>(image);
+                if(delta<INT32_MIN || delta>INT32_MAX || site.operand+4>edit.size)return false;
+                const auto value=static_cast<int32_t>(delta);
+                memcpy(edit.replacement.data()+site.operand,&value,4);
+                break;
             }
             case zone_profile::Kind::comparison:
                 bridge=edit.rva==allocator_site?allocator_comparison(code,site.operand,image+site.target,&scan_limit):

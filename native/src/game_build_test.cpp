@@ -767,12 +767,22 @@ int main() {
     check(pre2023.addresses.storage_context==0x2276ab0 && pre2023.addresses.storage_available==0x2276e30 && pre2023.addresses.storage_slots==0x1790d9c0,"Pre-2023 storage addresses mismatch");
 
     const auto diagnostic=unsupported_message("test-hash");
+    check(diagnostic.find("Unsupported BO3 executable. No game patches were applied.")!=std::string::npos &&
+          diagnostic.find("Observed SHA-256: test-hash")!=std::string::npos &&
+          diagnostic.find("Supported Windows Steam executables:")!=std::string::npos,"Refusal header format changed");
     check(diagnostic.find(legacy.sha256)!=std::string::npos &&
           diagnostic.find(updated.sha256)!=std::string::npos &&
           diagnostic.find(pre2023.sha256)!=std::string::npos,"Supported identities missing from refusal");
     check(diagnostic.find("21201493")!=std::string::npos &&
           diagnostic.find("24784313")!=std::string::npos &&
           diagnostic.find("10631950")!=std::string::npos,"Supported build numbers missing from refusal");
+    check(diagnostic.find("Proton")!=std::string::npos &&
+          diagnostic.find("7651791086710252932")!=std::string::npos &&
+          diagnostic.find("10650222")!=std::string::npos &&
+          diagnostic.find("9084453472036406216")!=std::string::npos,"Linux Proton and downpatch depot guidance missing from refusal");
+    check(diagnostic.size()<1600,"Unsupported message exceeds SharedDetails 2048-byte headroom");
+    const auto empty_diagnostic=unsupported_message("");
+    check(empty_diagnostic.find("Observed SHA-256: <unreadable>")!=std::string::npos,"Empty observed hash did not report <unreadable>");
 
     // Validate pre2023_compat 1,219-site table invariants.
     {

@@ -90,6 +90,48 @@ static_assert(client_fx_slots == 0x2000, "Client FX immediates encode 0x2000");
 inline constexpr size_t edit_count = std::size(relocations) + std::size(fixed);
 static_assert(edit_count == 15);
 
+template<class Os>
+unsigned char* allocate_storage_with(const Os& os, uintptr_t image, bool legacy = false) noexcept {
+    if(!image)return nullptr;
+    constexpr uintptr_t preferred_first = 0x20000000;
+    constexpr uintptr_t preferred_last = 0x60000000;
+    if(image <= UINTPTR_MAX - (preferred_last + storage_size)) {
+        if(auto* memory = static_cast<unsigned char*>(
+                near_memory::allocate_with(os, image + preferred_first, image + preferred_last,
+                                           image + preferred_last + storage_size, storage_size,
+                                           MEM_RESERVE | MEM_COMMIT))) {
+            return memory;
+        }
+    }
+    uintptr_t min_rel_origin = UINTPTR_MAX;
+    uintptr_t max_rel_origin = 0;
+    for(const auto& site : relocations) {
+        const uint32_t rva = legacy ? site.legacy : site.current;
+        const uintptr_t off = site.relative ? (uintptr_t{rva} + 7) : original_root;
+        if(off < min_rel_origin)min_rel_origin = off;
+        if(off > max_rel_origin)max_rel_origin = off;
+    }
+    if(image > UINTPTR_MAX - max_rel_origin)return nullptr;
+    const uintptr_t origin_min = image + min_rel_origin;
+    const uintptr_t origin_max = image + max_rel_origin;
+    constexpr uintptr_t reach = 0x7ff00000;
+    const uintptr_t low = origin_max > reach
+        ? std::max<uintptr_t>(near_memory::granularity, origin_max - reach)
+        : near_memory::granularity;
+    const uintptr_t limit = origin_min <= UINTPTR_MAX - reach
+        ? origin_min + reach
+        : (UINTPTR_MAX & ~(near_memory::granularity - 1));
+    const size_t span = (storage_size + 0xfff) & ~size_t{0xfff};
+    if(limit <= low || span >= limit - low)return nullptr;
+    return static_cast<unsigned char*>(
+        near_memory::allocate_with(os, low, limit - storage_size, limit,
+                                   storage_size, MEM_RESERVE | MEM_COMMIT));
+}
+
+inline unsigned char* allocate_storage(uintptr_t image, bool legacy = false) noexcept {
+    return allocate_storage_with(near_memory::Windows{}, image, legacy);
+}
+
 struct State {
     unsigned char* storage{};
     std::vector<weapon_patch::Edit> edits;
@@ -101,10 +143,10 @@ struct State {
         return storage + bank * bank_stride;
     }
 
-    bool prepare(uintptr_t image, bool legacy) {
+    template<class Os>
+    bool prepare_with(const Os& os, uintptr_t image, bool legacy) {
         if(storage)return false;
-        storage = static_cast<unsigned char*>(near_memory::allocate(image + 0x20000000, image + 0x60000000,
-            image + 0x60000000 + storage_size, storage_size));
+        storage = allocate_storage_with(os, image, legacy);
         if(!storage)return false;
 
         edits.assign(std::begin(fixed), std::end(fixed));
@@ -112,9 +154,8 @@ struct State {
             weapon_patch::Edit edit{legacy ? site.legacy : site.current, 7, {}, {}};
             std::copy(site.original.begin(), site.original.end(), edit.original.begin());
             edit.replacement = edit.original;
-            const auto target = reinterpret_cast<intptr_t>(storage) + site.storage_offset;
-            const auto origin = static_cast<intptr_t>(image) +
-                static_cast<intptr_t>(site.relative ? edit.rva + 7 : original_root);
+            const auto target = static_cast<int64_t>(reinterpret_cast<uintptr_t>(storage) + site.storage_offset);
+            const auto origin = static_cast<int64_t>(image + (site.relative ? uintptr_t{edit.rva} + 7 : original_root));
             const auto distance = target - origin;
             if(distance < INT32_MIN || distance > INT32_MAX)return false;
             const auto displacement = static_cast<int32_t>(distance);
@@ -133,6 +174,10 @@ struct State {
         ranges.push_back({image + 0x369440, image + 0x369470});
         ranges.push_back({image + 0x3b8c40, image + 0x3b8c70});
         return weapon_patch::Transaction::valid(edits);
+    }
+
+    bool prepare(uintptr_t image, bool legacy) {
+        return prepare_with(near_memory::Windows{}, image, legacy);
     }
 
     bool quiescent(native_compat::PausedThreads& threads) const {

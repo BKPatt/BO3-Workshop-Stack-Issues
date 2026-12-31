@@ -23,7 +23,7 @@ int main() {
         stack_initialized=true;stack={priority_mod("11"),priority_mod("22"),priority_mod("33")};
         const auto has=[](const auto&,const auto*){return true;};
         auto table=asset_priority::make_table(stack,has,[](const auto& m){return m.publisher_id;});
-        check_priority(table.size()==9,"Missing zone priorities");
+        check_priority(table.size()==27,"Missing zone priorities");
         for(const auto* zone:{"zm_mod","core_mod","mp_mod","en_zm_mod","fr_core_mod_patch"})
             check_priority(asset_priority::find(table,zone)->position==0,"Base/localized/patch priority differs");
         check_priority(asset_priority::find(table,"en_mm22_zm_mod_patch")->position==1,"Localized alias priority differs");
@@ -83,6 +83,59 @@ int main() {
         asset_hook(&second,1);
         check_priority(sound_owners.at(active->header)=="22" && sound_owners.at(second.header)=="11","Sound ownership did not follow swapped zone metadata");
         check_priority(fallback_calls>=15,"Native comparison was bypassed");
-        std::cout<<"Production comparator passed top-first precedence, cross-phase order, localization, reorder/clear, native fallbacks, composed assets and winning sound ownership.\n";
+        // Companion zones (0x8040: ritz_pool_* fallback pools and ritz_mod_audio):
+        // native 2-bit zone_priority gives 0x8040 priority 0, losing to stock
+        // common zones (prio 1) and map/mod zones (prio 2). Verify priority_hook
+        // elevates ritz_pool_* above stock common zones while yielding to the
+        // active map zone and to every standard_mod zone, and elevates
+        // ritz_mod_audio above all stock zones.
+        stack={priority_mod("11"),priority_mod("22")};
+        table=asset_priority::make_table(stack,has,[](const auto& m){return m.publisher_id;});
+        priority_table.store(std::make_shared<const asset_priority::Table>(table));
+        selected_map_entry.store(std::make_shared<const std::string>("zm_factory"));
+        test_zones[10]="zm_common";
+        test_zones[11]="zm_levelcommon";
+        test_zones[12]="zm_factory";
+        test_zones[13]="mm11_ritz_pool_bo2";
+        test_zones[14]="mm22_ritz_pool_bo2";
+        test_zones[15]="mm22_zm_mod";
+        test_zones[16]="mm22_ritz_mod_audio";
+        native_asset_priority=[](const AssetEntry* cand,const AssetEntry* exist) -> int {
+            ++fallback_calls;
+            auto prio=[](unsigned char z) -> int {
+                if(z==13 || z==14 || z==16)return 0; // 0x8040 companion zones
+                if(z==10 || z==11)return 1;          // stock common zones
+                return 2;                            // map / standard mod zones
+            };
+            int cp=cand->rest[3]?0:prio(cand->rest[0]);
+            int ep=exist->rest[3]?0:prio(exist->rest[0]);
+            if(cand->rest[2])cp-=1000;
+            if(exist->rest[2])ep-=1000;
+            return cp>=ep?1:0;
+        };
+        auto z_common=priority_entry(9,&first_header,10);
+        auto z_lvlcommon=priority_entry(9,&first_header,11);
+        auto z_map=priority_entry(9,&first_header,12);
+        auto z_pool11=priority_entry(9,&second_header,13);
+        auto z_pool22=priority_entry(9,&first_header,14);
+        auto z_mod22=priority_entry(9,&first_header,15);
+        auto z_audio22=priority_entry(9,&second_header,16);
+        auto z_default=z_common;z_default.rest[2]=1;
+        check_priority(priority_hook(&z_pool11,&z_common)==1 && priority_hook(&z_common,&z_pool11)==0,
+            "Companion pool did not beat stock zm_common");
+        check_priority(priority_hook(&z_pool11,&z_lvlcommon)==1 && priority_hook(&z_lvlcommon,&z_pool11)==0,
+            "Companion pool did not beat stock zm_levelcommon");
+        check_priority(priority_hook(&z_pool11,&z_default)==1 && priority_hook(&z_default,&z_pool11)==0,
+            "Companion pool did not beat default placeholder");
+        check_priority(priority_hook(&z_pool11,&z_map)==0 && priority_hook(&z_map,&z_pool11)==1,
+            "Companion pool displaced the active map zone");
+        check_priority(priority_hook(&z_pool11,&z_mod22)==0 && priority_hook(&z_mod22,&z_pool11)==1,
+            "Fallback companion pool displaced an explicit standard mod zone");
+        check_priority(priority_hook(&z_pool11,&z_pool22)==1 && priority_hook(&z_pool22,&z_pool11)==0,
+            "Companion pool cross-provider ranking did not obey ON 1 > ON 2");
+        check_priority(priority_hook(&z_audio22,&z_map)==1 && priority_hook(&z_map,&z_audio22)==0,
+            "Companion audio zone did not beat stock map zone");
+        selected_map_entry.store(std::make_shared<const std::string>());
+        std::cout<<"Production comparator passed top-first precedence, cross-phase order, localization, reorder/clear, native fallbacks, composed assets, companion pool/audio precedence and winning sound ownership.\n";
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

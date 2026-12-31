@@ -173,6 +173,45 @@ inline std::vector<unsigned char> bridge(Kind kind,uintptr_t at,uintptr_t getter
     return std::move(out);
 }
 
+template<class Os>
+unsigned char* allocate_table_with(const Os& os,uintptr_t base,bool legacy=false) noexcept {
+    if(!base)return nullptr;
+    constexpr size_t table_bytes=slots*row_size;
+    if(base<=UINTPTR_MAX-0x70000000) {
+        if(auto* memory=static_cast<unsigned char*>(
+                near_memory::allocate_with(os,base+0x20000000,base+0x70000000,base+0x70000000,
+                                           table_bytes,MEM_RESERVE|MEM_COMMIT))) {
+            return memory;
+        }
+    }
+    uintptr_t min_rel=UINTPTR_MAX;
+    uintptr_t max_rel=0;
+    for(const auto& site:sites) {
+        if(site.kind!=Kind::table)continue;
+        const uintptr_t end_rva=uintptr_t{rva_of(site,legacy)}+7;
+        if(end_rva<min_rel)min_rel=end_rva;
+        if(end_rva>max_rel)max_rel=end_rva;
+    }
+    if(min_rel==UINTPTR_MAX || base>UINTPTR_MAX-max_rel)return nullptr;
+    const uintptr_t origin_min=base+min_rel;
+    const uintptr_t origin_max=base+max_rel;
+    constexpr uintptr_t reach=0x7ff00000;
+    const uintptr_t low=origin_max>reach
+        ?std::max<uintptr_t>(near_memory::granularity,origin_max-reach)
+        :near_memory::granularity;
+    const uintptr_t limit=origin_min<=UINTPTR_MAX-reach
+        ?origin_min+reach
+        :(UINTPTR_MAX&~(near_memory::granularity-1));
+    const size_t span=(table_bytes+0xfff)&~size_t{0xfff};
+    if(limit<=low || span>=limit-low)return nullptr;
+    return static_cast<unsigned char*>(
+        near_memory::allocate_with(os,low,limit-table_bytes,limit,table_bytes,MEM_RESERVE|MEM_COMMIT));
+}
+
+inline unsigned char* allocate_table(uintptr_t base,bool legacy=false) noexcept {
+    return allocate_table_with(near_memory::Windows{},base,legacy);
+}
+
 struct State {
     native_bridge::Code code;
     unsigned char* table{};
@@ -197,7 +236,7 @@ struct State {
     bool prepare(uintptr_t base,bool old) {
         if(image || !base || !code.prepare(base))return false;
         image=base;legacy=old;
-        table=static_cast<unsigned char*>(near_memory::allocate(base+0x20000000,base+0x70000000,base+0x70000000,slots*row_size));
+        table=allocate_table(base,old);
         if(!table)return false;
         memset(table,0,slots*row_size);
         const auto owned=reinterpret_cast<uintptr_t>(table);

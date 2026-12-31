@@ -1,14 +1,14 @@
 # BO3 Workshop Stack — issues and feature requests
 
-This is the public issue tracker for **BO3 Workshop Stack (Experimental)** by DejaBOOMcya. It also hosts the mod's source code as of version 1.2.9 (MIT licensed). Game files, downloaded mods and binaries are not hosted here.
+This is the public issue tracker for **BO3 Workshop Stack (Experimental)** by DejaBOOMcya. It also hosts the mod's source code as of version 1.3.0 (MIT licensed). Game files, downloaded mods and binaries are not hosted here.
 
 - **Download / update:** [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3798094543)
 - **Report a bug, request a feature, or ask for help:** [Open an issue](https://github.com/BKPatt/BO3-Workshop-Stack-Issues/issues/new/choose)
 - **Support development:** [Patreon](https://www.patreon.com/DejaBOOMcya)
 
-## Source code — 1.2.9
+## Source code — 1.3.0
 
-This repository contains the Workshop Stack source for the published 1.2.9 release: the native extension (`native/`), the Workshop Lua and zone sources (`workshop/`), build and diagnostic scripts (`dev/`) and the legacy launcher. See [SOURCE_README.md](SOURCE_README.md) for the full project description and [LICENSE](LICENSE) / [THIRD_PARTY.md](THIRD_PARTY.md) for notices.
+This repository contains the Workshop Stack source for the published 1.3.0 release: the native extension (`native/`), the Workshop Lua and zone sources (`workshop/`), build and diagnostic scripts (`dev/`) and the legacy launcher. See [SOURCE_README.md](SOURCE_README.md) for the full project description and [LICENSE](LICENSE) / [THIRD_PARTY.md](THIRD_PARTY.md) for notices.
 
 Build on Windows with CMake 3.20+, Visual Studio 2022 C++ Build Tools and a Windows SDK:
 
@@ -20,9 +20,9 @@ ctest --test-dir native/build -C Release --output-on-failure
 
 `dev/build-workshop.ps1` builds a local Workshop folder with BO3 Mod Tools; it never uploads anything. A fresh build uses publisher ID `0`, so publishing it creates your own new Workshop item. Please don't republish this mod under its name; link to the official Workshop item instead.
 
-## Latest release — 1.2.9
+## Latest release — 1.3.0
 
-Version **1.2.9**, published December 26, 2026, fixes the `"Lua State 'LUI': Out of memory"` regression introduced in 1.2.8 when applying mods into the stack or loading character packs with ZM Bots, and includes all 1.2.8 updates: it expands the server script-variable pool 4× (130,000 → 524,288 slots) to fix Round 3–4 "Connection Interrupted" freezes in large 18-player/bot/character stacks, preserves near-image weapon pointer tables so All-around Enhancement 4.2.0 hides the weapon's left arm during perk drinks, stabilizes stacked AAE HUDs and pause menus, reconciles clientfield bit widths across all eight sets on local servers, restores vanilla online wire formats while zero mods are applied, and adds pre-2023 Steam build **10631950** support alongside builds **24784313** and **21201493**.
+Version **1.3.0**, published December 31, 2026, expands the server script-variable pool 32× (130,000 → 4,194,304 slots, 256 MiB outside PMem) and the client script-variable pool ~4× (65,000 → 262,144 slots, 16 MiB outside PMem) with safe main-thread lobby recovery on fatal server script errors to fix Round 18–21 crashes in 18-player/bot/character stacks (GitHub #55), fixes missing weapon textures in standalone and stacked gun mods (per-mod XPAK dependency capture, companion weapon-pool fastfiles/XPAKs such as `ritz_pool_*`, `ritz_mod_audio`, `cp_mod` and `zm_levelcommon`, plus map-time XPAK stream reindexing), and adds Linux (Steam Play / Proton & Wine) long-path, locale, `\??\Z:\` device-path, below-image near-memory and Gamescope/Wayland dialog compatibility fixes.
 
 Close BO3 and let Steam finish downloading the update before activating Workshop Stack again. See the [Steam change notes](https://steamcommunity.com/sharedfiles/filedetails/changelog/3798094543) for release details.
 
@@ -34,7 +34,7 @@ Workshop comments remain open for discussion and feedback, but they are not the 
 
 Reporting issues and suggesting features is free. Patreon support is optional and does not guarantee a fix, compatibility with a particular mod, or a delivery date. If your Patreon membership includes focused help, open the GitHub issue first and privately share its link through Patreon; do not post payment or membership details here.
 
-## Quick start — 1.2.9
+## Quick start — 1.3.0
 
 1. Subscribe to Workshop Stack and each gameplay mod/map you want. Let Steam finish downloading.
 2. Start BO3 through Steam. For the tested Scroptss T7 v3.04 setup on build 21201493, start T7 first and wait for its version to appear before activating Workshop Stack. Old T7 on build 24784313 is unverified.
@@ -56,7 +56,7 @@ If the log was not created, cannot be found, or cannot be uploaded, explain why 
 
 ## Supported game builds and T7
 
-Version 1.2.9 supports these exact Windows x64 Steam executables:
+Version 1.3.0 supports these exact Windows x64 Steam executables (on Windows and Linux via Steam Play / Proton & Wine):
 
 | Steam build | BlackOps3.exe SHA-256 |
 | --- | --- |
@@ -74,4 +74,4 @@ The compatibility fix passed brief solo/private Nacht Revamped + Ultimis gamepla
 
 Experimental and primarily tested in solo/private Zombies. Co-op stack synchronization, matchmaking, campaign, multiplayer, arbitrary native patches, and long-session stability are unverified. There is no fixed loader selection cap, but BO3's zone, asset, and memory limits still apply.
 
-Version 1.2.9 includes component rankings, saved presets, in-game Turn Off Stack mode, co-op stack sharing, GSC/CSC and Lua UI/HUD composition, expanded asset/zone/weapon/model/FX/clientfield/server-variable capacities, and all 12 localized startup variants. Tests are smoke tests, not a promise that every mod combination works.
+Version 1.3.0 includes component rankings, saved presets, in-game Turn Off Stack mode, co-op stack sharing, GSC/CSC and Lua UI/HUD composition, expanded asset/zone/weapon/model/FX/clientfield/server-and-client-variable capacities, and all 12 localized startup variants. Tests are smoke tests, not a promise that every mod combination works.

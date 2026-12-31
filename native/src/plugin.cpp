@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <share.h>
 #include <string>
@@ -16,6 +17,7 @@
 #include "engine_image.hpp"
 #include "game_build.hpp"
 #include "status.hpp"
+#include "win_paths.hpp"
 
 namespace {
 HMODULE module{};
@@ -42,7 +44,7 @@ void log(const char* format,...) {
     fputc('\n',logfile);fflush(logfile);
 }
 void show(const std::string& message) {
-    MessageBoxA(nullptr,message.c_str(),"BO3 Workshop Stack - Ezz plugin",MB_OK|MB_ICONERROR|MB_TASKMODAL|MB_SETFOREGROUND);
+    win_paths::show_error_box(message.c_str(),"BO3 Workshop Stack - Ezz plugin");
 }
 bool read(uintptr_t address,void* out,size_t size) {
     SIZE_T count{};
@@ -98,69 +100,77 @@ bool wait_unpacked() {
     return false;
 }
 DWORD WINAPI watch(void*) {
-    const auto own=module_path(module);
-    const auto log_path=own.parent_path()/L"bo3_stack_plugin.log";
-    logfile=_wfsopen(log_path.c_str(),L"w",_SH_DENYWR);
-    log("PLUGIN %s for %s",stack_status::version,client_plugin::ezz_version.data());
-    const auto launcher=engine_image::launcher();
-    const auto launcher_hash=build_identity::sha256(launcher);
-    const bool supported_client=launcher_hash==client_plugin::ezz_launcher_sha256;
-    log("CLIENT %s sha256=%s supported=%d",launcher.string().c_str(),launcher_hash.c_str(),supported_client);
-    if(!wait_unpacked())return 0;
-    // Ezz points the process image base at the mapped BlackOps3.exe.
-    const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    const auto game=engine_image::path(base);
-    const auto game_hash=build_identity::sha256(game);
-    const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    const auto pe=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
-    const bool supported_game=game_hash==game_build::updated.sha256 &&
-        game_build::matches_image(game_build::updated,pe->OptionalHeader.CheckSum,pe->OptionalHeader.SizeOfImage);
-    log("GAME %s sha256=%s base=%p supported=%d",game.string().c_str(),game_hash.c_str(),reinterpret_cast<void*>(base),supported_game);
-    if(!supported_game) {
-        log("IDLE: this plugin reads engine state of Steam build %s only",game_build::updated.steam_build);
-        return 0;
-    }
-    client_plugin::Settle settle;
-    while(!stopping.load()) {
-        Sleep(poll_ms);
-        if(stack_present()) {log("IDLE: Workshop Stack was already started by another route");return 0;}
-        client_plugin::ActiveMod mod{};
-        if(!read(base+active_mod_rva,&mod,sizeof(mod)))continue;
-        const auto dll=client_plugin::stack_dll(mod,[](const std::string& path){
-            const auto attributes=GetFileAttributesA(path.c_str());
-            return attributes!=INVALID_FILE_ATTRIBUTES && !(attributes&FILE_ATTRIBUTE_DIRECTORY);
-        });
-        if(!settle.observe(dll && in_frontend(base)?dll:std::nullopt,settle_polls))continue;
-        log("ACTIVATED %s",dll->c_str());
-        if(!supported_client) {
-            show("Workshop Stack's Ezz plugin was tested with "+std::string(client_plugin::ezz_version)+" only.\n\n"
-                "This Ezz build (boiii.exe SHA-256 "+launcher_hash+") is different, so Workshop Stack was not started. "
-                "Check the Workshop page for an updated plugin.");
-            log("REFUSED unsupported client");return 0;
-        }
-        stack_status::Signals signals(GetCurrentProcessId());
-        stack_status::SharedDetails details(GetCurrentProcessId());
-        const auto loaded=LoadLibraryExA(dll->c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
-        if(!loaded) {
-            const auto error=GetLastError();
-            log("LOAD failed error=%lu",error);
-            show("Workshop Stack could not be loaded from\n"+*dll+"\n\nWindows error "+std::to_string(error)+". Restart Ezz and try again.");
+    try {
+        const auto own=module_path(module);
+        const auto log_path=own.parent_path()/L"bo3_stack_plugin.log";
+        logfile=_wfsopen(win_paths::extended_wpath(log_path.native()).c_str(),L"w",_SH_DENYWR);
+        log("PLUGIN %s for %s",stack_status::version,client_plugin::ezz_version.data());
+        const auto launcher=engine_image::launcher();
+        const auto launcher_hash=build_identity::sha256(launcher);
+        const bool supported_client=launcher_hash==client_plugin::ezz_launcher_sha256;
+        log("CLIENT %s sha256=%s supported=%d",win_paths::utf8(launcher).c_str(),launcher_hash.c_str(),supported_client);
+        if(!wait_unpacked())return 0;
+        // Ezz points the process image base at the mapped BlackOps3.exe.
+        const auto base=reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        const auto game=engine_image::path(base);
+        const auto game_hash=build_identity::sha256(game);
+        const auto dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto pe=reinterpret_cast<const IMAGE_NT_HEADERS64*>(base+dos->e_lfanew);
+        const bool supported_game=game_hash==game_build::updated.sha256 &&
+            game_build::matches_image(game_build::updated,pe->OptionalHeader.CheckSum,pe->OptionalHeader.SizeOfImage);
+        log("GAME %s sha256=%s base=%p supported=%d",win_paths::utf8(game).c_str(),game_hash.c_str(),reinterpret_cast<void*>(base),supported_game);
+        if(!supported_game) {
+            log("IDLE: this plugin reads engine state of Steam build %s only",game_build::updated.steam_build);
             return 0;
         }
-        log("LOADED %s at %p",dll->c_str(),reinterpret_cast<void*>(loaded));
-        const HANDLE events[]{signals.ready,signals.failed};
-        const auto result=signals?WaitForMultipleObjects(2,events,FALSE,start_timeout_ms):WAIT_FAILED;
-        if(result==WAIT_OBJECT_0) {
-            log("READY");
-            reload_frontend(base);
-        } else {
-            const auto message=result==WAIT_OBJECT_0+1?details.message():std::string();
-            log("START failed result=%lu %s",result,message.c_str());
-            show(message.empty()?"Workshop Stack did not finish starting. See bo3_stack.log in the Workshop Stack folder and restart Ezz.":message);
+        client_plugin::Settle settle;
+        while(!stopping.load()) {
+            Sleep(poll_ms);
+            if(stack_present()) {log("IDLE: Workshop Stack was already started by another route");return 0;}
+            client_plugin::ActiveMod mod{};
+            if(!read(base+active_mod_rva,&mod,sizeof(mod)))continue;
+            const auto dll=client_plugin::stack_dll(mod,[](const std::string& path){
+                const auto attributes=GetFileAttributesA(path.c_str());
+                return attributes!=INVALID_FILE_ATTRIBUTES && !(attributes&FILE_ATTRIBUTE_DIRECTORY);
+            });
+            if(!settle.observe(dll && in_frontend(base)?dll:std::nullopt,settle_polls))continue;
+            log("ACTIVATED %s",dll->c_str());
+            if(!supported_client) {
+                show("Workshop Stack's Ezz plugin was tested with "+std::string(client_plugin::ezz_version)+" only.\n\n"
+                    "This Ezz build (boiii.exe SHA-256 "+launcher_hash+") is different, so Workshop Stack was not started. "
+                    "Check the Workshop page for an updated plugin.");
+                log("REFUSED unsupported client");return 0;
+            }
+            stack_status::Signals signals(GetCurrentProcessId());
+            stack_status::SharedDetails details(GetCurrentProcessId());
+            const auto loaded=LoadLibraryExA(dll->c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+            if(!loaded) {
+                const auto error=GetLastError();
+                log("LOAD failed error=%lu",error);
+                show("Workshop Stack could not be loaded from\n"+*dll+"\n\nWindows error "+std::to_string(error)+". Restart Ezz and try again.");
+                return 0;
+            }
+            log("LOADED %s at %p",dll->c_str(),reinterpret_cast<void*>(loaded));
+            const HANDLE events[]{signals.ready,signals.failed};
+            const auto result=signals?WaitForMultipleObjects(2,events,FALSE,start_timeout_ms):WAIT_FAILED;
+            if(result==WAIT_OBJECT_0) {
+                log("READY");
+                reload_frontend(base);
+            } else {
+                const auto message=result==WAIT_OBJECT_0+1?details.message():std::string();
+                log("START failed result=%lu %s",result,message.c_str());
+                show(message.empty()?"Workshop Stack did not finish starting. See bo3_stack.log in the Workshop Stack folder and restart Ezz.":message);
+            }
+            return 0;
         }
         return 0;
+    } catch(const std::exception& e) {
+        log("FATAL exception in plugin watcher: %s",e.what());
+        return 0;
+    } catch(...) {
+        log("FATAL unknown exception in plugin watcher");
+        return 0;
     }
-    return 0;
 }
 }
 

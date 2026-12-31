@@ -1,0 +1,7 @@
+Workshop Stack 1.3.0
+
+- Fixed Round 18-21 crashes when stacking 18-player, bot, and character pack mods (GitHub #55; extension of #49/#52): expanded the server script variable pool 32x to 4,194,304 slots (256 MiB outside PMem) and the client script variable pool ~4x to 262,144 slots (16 MiB outside PMem) on both Steam builds, and routed server-thread fatal script errors safely back to the lobby on the main thread with a pool diagnostic summary in bo3_stack.log instead of crashing to desktop.
+- Fixed gun and weapon overhaul mods missing weapon textures both when loaded alone through Workshop Stack and when stacked with non-texture mods like ZM Bots: per-mod XPAK dependencies are now captured before priority displacement, companion weapon-pool fastfiles/XPAKs (such as ritz_pool_* / ritz_mod_audio, cp_mod, and zm_levelcommon on classic maps) are scheduled and prioritized automatically, and XPAK mip streams now reindex after map-time zone loads settle.
+- Added Linux (Steam Play / Proton & Wine) compatibility fixes: resolved false "unsupported BlackOps3.exe" errors and startup crashes caused by >260-character Z:\ Steam paths, non-UTF-8 Linux locales, Wine \??\Z:\ device paths, low image-base near-memory allocations, missing Wine DLL-notification hooks, and modal error-dialog freezes under Gamescope/Wayland (plus COMPATIBILITY.md setup guidance for Linux/Proton and macOS).
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

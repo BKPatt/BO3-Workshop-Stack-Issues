@@ -47,8 +47,8 @@ struct Memory {
 };
 
 // Reserves an 84 MiB virtual image span and commits only the 4 KiB page
-// containing gScrVarGlob[0] (0x5124000..0x5124fff), allowing live-process
-// gScrVarGlob[0] pointer reads/writes and ReadProcessMemory in quiescent() to
+// containing gScrVarGlob[0..1] (0x5124000..0x5124fff), allowing live-process
+// server & client pointer reads/writes and ReadProcessMemory in quiescent() to
 // execute against real virtual addresses at negligible physical memory cost.
 struct SimulatedImage {
     static constexpr size_t reserve_bytes = 0x5200000;
@@ -82,6 +82,16 @@ struct SimulatedImage {
         return *reinterpret_cast<uint32_t**>(
             base + scrvar_expansion::hash_list_rva(legacy));
     }
+
+    scrvar_expansion::ScrVar*& client_variables_ptr(bool legacy) const noexcept {
+        return *reinterpret_cast<scrvar_expansion::ScrVar**>(
+            base + scrvar_expansion::client_variables_ptr_rva(legacy));
+    }
+
+    uint32_t*& client_hash_list_ptr(bool legacy) const noexcept {
+        return *reinterpret_cast<uint32_t**>(
+            base + scrvar_expansion::client_hash_list_rva(legacy));
+    }
 };
 
 void hash_insert(std::vector<scrvar_expansion::ScrVar>& pool,
@@ -114,27 +124,32 @@ struct PopulatedNativeFixture {
     size_t expected_remapped{};
 };
 
-// Constructs a populated 130,000-slot native server ScrVar pool and 65,536-entry
-// hash table exercising:
+// Constructs a populated native ScrVar pool (server 130,000-slot or client
+// 65,000-slot) and 65,536-entry hash table exercising:
 //  - Canonical SL_GetString child variables ([1 .. 0x1ffff]).
-//  - Object varId reference variables (0x20000 + varId in [0x20001 .. 0x3fbcf]).
-//  - Live 0x3fbd0 and 0x3fbd1 VM thread/notify sentinels at bucket head, middle
-//    of collision chain, tail of collision chain, colliding destination buckets,
-//    both sentinels on the same parent, and an unhashed sentinel (parent_id == 0).
-//  - Boundary slot 0x1fbcf active and slot 1 active, plus a non-sequential
-//    acyclic free list across all remaining slots in [1 .. 0x1fbcf].
-PopulatedNativeFixture make_populated_fixture() {
+//  - Object varId reference variables (0x20000 + varId).
+//  - Live VM thread/notify sentinels (orig_slots + 0x20000/+1) at bucket head,
+//    middle of collision chain, tail of collision chain, colliding destination
+//    buckets, both sentinels on the same parent, and an unhashed sentinel.
+//  - Boundary slot orig_slots - 1 active and slot 1 active, plus a non-sequential
+//    acyclic free list across all remaining slots in [1 .. orig_slots - 1].
+PopulatedNativeFixture make_populated_fixture(uint32_t orig_slots = scrvar_expansion::original_slots,
+                                              uint32_t exp_slots = scrvar_expansion::expanded_slots) {
     using namespace scrvar_expansion;
+    const uint64_t old_s0 = uint64_t{orig_slots} + key_var_base;
+    const uint64_t old_s1 = old_s0 + 1;
+    const uint64_t new_s0 = uint64_t{exp_slots} + key_var_base;
+
     PopulatedNativeFixture fx;
-    fx.native_pool.assign(original_slots, ScrVar{});
+    fx.native_pool.assign(orig_slots, ScrVar{});
     fx.hash_list.assign(hash_buckets, 0u);
 
-    std::vector<uint8_t> occupied(original_slots, 0);
+    std::vector<uint8_t> occupied(orig_slots, 0);
     occupied[0] = 1;
 
     auto add_var = [&](uint32_t slot, uint32_t parent_id, uint64_t name_index,
                        uint32_t type, bool hashed = true) {
-        check(slot >= 1 && slot < original_slots && !occupied[slot], "Duplicate fixture slot");
+        check(slot >= 1 && slot < orig_slots && !occupied[slot], "Duplicate fixture slot");
         occupied[slot] = 1;
         ActiveSpec spec{};
         spec.slot = slot;
@@ -143,8 +158,8 @@ PopulatedNativeFixture make_populated_fixture() {
         spec.type = type;
         spec.flags = 0x000301u + (slot & 0xffu);
         spec.value = 0xfeedface00000000ull ^ (uint64_t{slot} * 0x9e3779b1u);
-        spec.next_sibling = (slot + 7) % original_slots;
-        spec.prev_sibling = (slot + 13) % original_slots;
+        spec.next_sibling = (slot + 7) % orig_slots;
+        spec.prev_sibling = (slot + 13) % orig_slots;
         spec.hashed = hashed && (parent_id != 0);
 
         ScrVar& v = fx.native_pool[slot];
@@ -161,7 +176,7 @@ PopulatedNativeFixture make_populated_fixture() {
         if (spec.hashed) {
             hash_insert(fx.native_pool, fx.hash_list, slot);
         }
-        if (name_index == old_sentinel_0 || name_index == old_sentinel_1) {
+        if (name_index == old_s0 || name_index == old_s1) {
             ++fx.expected_remapped;
         }
         fx.active_specs.push_back(spec);
@@ -170,13 +185,11 @@ PopulatedNativeFixture make_populated_fixture() {
     // Craft deliberate hash collisions in both the old sentinel bucket and new
     // sentinel bucket for parent 0x111:
     //   hash_bucket(p, k) == uint16_t(p * 0x65 + uint32_t(k)).
-    // Choosing peer_parent = p + 1 shifts p*0x65 by +0x65, so peer_name = k - 0x65
-    // lands in the exact same 16-bit bucket!
     constexpr uint32_t p_chain = 0x111u;
-    const uint16_t old_b0 = hash_bucket(p_chain, old_sentinel_0);
-    const uint16_t new_b0 = hash_bucket(p_chain, new_sentinel_0);
-    check(hash_bucket(p_chain + 1, old_sentinel_0 - 0x65) == old_b0, "Old bucket collision math");
-    check(hash_bucket(p_chain + 2, old_sentinel_0 - 0xca) == old_b0, "Old bucket collision math 2");
+    const uint16_t old_b0 = hash_bucket(p_chain, old_s0);
+    const uint16_t new_b0 = hash_bucket(p_chain, new_s0);
+    check(hash_bucket(p_chain + 1, old_s0 - 0x65) == old_b0, "Old bucket collision math");
+    check(hash_bucket(p_chain + 2, old_s0 - 0xca) == old_b0, "Old bucket collision math 2");
     check(hash_bucket(p_chain + 1, 0x10000ull - 0x65ull) == new_b0, "New bucket collision math");
 
     // 1. Pre-populate destination bucket new_b0 so remapping inserts cleanly ahead
@@ -185,57 +198,57 @@ PopulatedNativeFixture make_populated_fixture() {
 
     // 2. Build a 3-node collision chain in old_b0 where the sentinel is in the
     //    MIDDLE of the chain (inserted second of three; head is third, tail is first).
-    add_var(10, p_chain + 1, old_sentinel_0 - 0x65, 3); // tail of old_b0
-    add_var(20, p_chain, old_sentinel_0, 1);            // middle of old_b0 (sentinel 0)
-    add_var(30, p_chain + 2, old_sentinel_0 - 0xca, 4); // head of old_b0
+    add_var(10, p_chain + 1, old_s0 - 0x65, 3); // tail of old_b0
+    add_var(20, p_chain, old_s0, 1);            // middle of old_b0 (sentinel 0)
+    add_var(30, p_chain + 2, old_s0 - 0xca, 4); // head of old_b0
 
-    // 3. Build a chain where old_sentinel_1 is at the TAIL of its bucket.
+    // 3. Build a chain where old_s1 is at the TAIL of its bucket.
     constexpr uint32_t p_tail = 0x222u;
-    add_var(40, p_tail, old_sentinel_1, 1);                    // tail (inserted first)
-    add_var(41, p_tail + 1, old_sentinel_1 - 0x65, 5);         // head (inserted second)
+    add_var(40, p_tail, old_s1, 1);             // tail (inserted first)
+    add_var(41, p_tail + 1, old_s1 - 0x65, 5);  // head (inserted second)
 
-    // 4. Build a chain where old_sentinel_0 is at the HEAD of its bucket, and
-    //    the same parent also owns old_sentinel_1.
+    // 4. Build a chain where old_s0 is at the HEAD of its bucket, and
+    //    the same parent also owns old_s1.
     constexpr uint32_t p_both = 0x333u;
-    add_var(50, p_both + 1, old_sentinel_0 - 0x65, 6);
-    add_var(51, p_both, old_sentinel_0, 1);                    // head
-    add_var(52, p_both, old_sentinel_1, 1);                    // solo bucket
+    add_var(50, p_both + 1, old_s0 - 0x65, 6);
+    add_var(51, p_both, old_s0, 1);             // head
+    add_var(52, p_both, old_s1, 1);             // solo bucket
 
-    // 5. Unhashed root/orphan variable holding old_sentinel_0 (parent_id == 0).
-    add_var(60, 0, old_sentinel_0, 1, /*hashed=*/false);
+    // 5. Unhashed root/orphan variable holding old_s0 (parent_id == 0).
+    add_var(60, 0, old_s0, 1, /*hashed=*/false);
 
-    // 6. Boundary slot 0x1fbcf active as a varId reference key (0x20000 + 0x1fbce).
-    add_var(original_slots - 1, 0x444u, key_var_base + (original_slots - 2), 7);
+    // 6. Boundary slot orig_slots - 1 active as a varId reference key.
+    add_var(orig_slots - 1, 0x444u, key_var_base + (orig_slots - 2), 7);
 
-    // 7. Spread 2,048 active variables (canonical strings, varId references, and
-    //    additional 0x3fbd0 / 0x3fbd1 sentinels) across [100 .. 0x1fbce].
-    for (uint32_t n = 0; n < 2048; ++n) {
+    // 7. Spread active variables (canonical strings, varId references, and
+    //    additional sentinels) across [100 .. orig_slots - 2].
+    const uint32_t spread_count = (orig_slots == client_original_slots) ? 1024u : 2048u;
+    for (uint32_t n = 0; n < spread_count; ++n) {
         const uint32_t slot = 100u + n * 61u;
-        check(slot < original_slots - 1, "Spread slot in range");
+        check(slot < orig_slots - 1, "Spread slot in range");
         const uint32_t parent = 0x500u + (n * 17u);
         uint64_t key = 0;
         if (n % 64 == 0) {
-            key = old_sentinel_0;
+            key = old_s0;
         } else if (n % 64 == 32) {
-            key = old_sentinel_1;
+            key = old_s1;
         } else if (n % 2 == 0) {
             key = 1ull + ((uint64_t{n} * 257ull) % 0x1ffffull); // SL_GetString key
         } else {
-            key = key_var_base + 1ull + (uint64_t{n} % (original_slots - 1)); // varId ref
+            key = key_var_base + 1ull + (uint64_t{n} % (orig_slots - 1)); // varId ref
         }
         add_var(slot, parent, key, 1u + (n % 10u));
     }
 
-    // Collect all remaining free slots in [1 .. original_slots - 1] in a
-    // deterministic interleaved order (evens descending, odds ascending) so the
-    // free list is non-monotonic and tests general pointer splicing.
-    for (uint32_t i = original_slots - 1; i >= 1; --i) {
+    // Collect all remaining free slots in [1 .. orig_slots - 1] in a
+    // deterministic interleaved order (evens descending, odds ascending).
+    for (uint32_t i = orig_slots - 1; i >= 1; --i) {
         if (!occupied[i] && (i % 2 == 0)) fx.free_order.push_back(i);
     }
-    for (uint32_t i = 1; i < original_slots; ++i) {
+    for (uint32_t i = 1; i < orig_slots; ++i) {
         if (!occupied[i] && (i % 2 == 1)) fx.free_order.push_back(i);
     }
-    check(1 + fx.active_specs.size() + fx.free_order.size() == original_slots,
+    check(1 + fx.active_specs.size() + fx.free_order.size() == orig_slots,
           "Native fixture slot accounting mismatch");
 
     fx.native_pool[0].type = 0;
@@ -251,12 +264,19 @@ PopulatedNativeFixture make_populated_fixture() {
 void verify_migrated_pool(const scrvar_expansion::ScrVar* pool,
                           const uint32_t* hash_list,
                           const PopulatedNativeFixture& fx,
-                          bool extended_first) {
+                          bool extended_first,
+                          uint32_t orig_slots = scrvar_expansion::original_slots,
+                          uint32_t exp_slots = scrvar_expansion::expanded_slots) {
     using namespace scrvar_expansion;
+    const uint64_t old_s0 = uint64_t{orig_slots} + key_var_base;
+    const uint64_t old_s1 = old_s0 + 1;
+    const uint64_t new_s0 = uint64_t{exp_slots} + key_var_base;
+    const uint64_t new_s1 = new_s0 + 1;
+
     check(pool[0].type == 0, "Slot 0 head type changed");
 
     // 1. Verify every active variable and its hash table lookup.
-    std::vector<uint8_t> is_active(expanded_slots, 0);
+    std::vector<uint8_t> is_active(exp_slots, 0);
     for (const auto& spec : fx.active_specs) {
         is_active[spec.slot] = 1;
         const ScrVar& actual = pool[spec.slot];
@@ -268,51 +288,51 @@ void verify_migrated_pool(const scrvar_expansion::ScrVar* pool,
               actual.parent_id == spec.parent_id,
               "Migrated active variable payload changed");
 
-        const bool was_s0 = (spec.name_index == old_sentinel_0);
-        const bool was_s1 = (spec.name_index == old_sentinel_1);
-        const uint64_t expected_key = was_s0 ? new_sentinel_0
-                                    : (was_s1 ? new_sentinel_1 : spec.name_index);
+        const bool was_s0 = (spec.name_index == old_s0);
+        const bool was_s1 = (spec.name_index == old_s1);
+        const uint64_t expected_key = was_s0 ? new_s0
+                                    : (was_s1 ? new_s1 : spec.name_index);
         check(actual.name_index == expected_key, "Migrated variable nameIndex mismatch");
 
         if (spec.hashed) {
-            check(find_variable_index(pool, hash_list, spec.parent_id, expected_key) == spec.slot,
+            check(find_variable_index(pool, hash_list, spec.parent_id, expected_key, exp_slots) == spec.slot,
                   "FindVariableIndexInternal failed to locate migrated variable");
             if (was_s0 || was_s1) {
-                check(find_variable_index(pool, hash_list, spec.parent_id, spec.name_index) == 0,
-                      "Stale 0x3fbd0/0x3fbd1 sentinel remained reachable in hash table");
+                check(find_variable_index(pool, hash_list, spec.parent_id, spec.name_index, exp_slots) == 0,
+                      "Stale old sentinel remained reachable in hash table");
             }
         }
     }
 
     // 2. Walk the entire free list and confirm exact acyclic accounting of all
-    //    524,288 slots plus exact head/tail ordering.
-    std::vector<uint8_t> seen_free(expanded_slots, 0);
+    //    exp_slots slots plus exact head/tail ordering.
+    std::vector<uint8_t> seen_free(exp_slots, 0);
     uint32_t cur = pool[0].free;
-    const size_t expected_extended = expanded_slots - original_slots;
+    const size_t expected_extended = exp_slots - orig_slots;
     const size_t expected_total_free = fx.free_order.size() + expected_extended;
 
     if (extended_first) {
-        check(cur == original_slots, "extended_first did not place 0x1fbd0 at pool[0].free");
-        check(pool[expanded_slots - 1].free == fx.free_order.front(),
+        check(cur == orig_slots, "extended_first did not place orig_slots at pool[0].free");
+        check(pool[exp_slots - 1].free == fx.free_order.front(),
               "extended_first tail did not splice to native free head");
     } else {
         check(cur == fx.free_order.front(), "Tail splice altered native free head");
-        check(pool[fx.free_order.back()].free == original_slots,
-              "Tail splice did not append 0x1fbd0 after native free tail");
-        check(pool[expanded_slots - 1].free == 0u,
-              "Tail splice did not terminate at 0x7ffff");
+        check(pool[fx.free_order.back()].free == orig_slots,
+              "Tail splice did not append orig_slots after native free tail");
+        check(pool[exp_slots - 1].free == 0u,
+              "Tail splice did not terminate at exp_slots - 1");
     }
 
     size_t free_count = 0;
     size_t step = 0;
     while (cur != 0) {
-        check(cur >= 1 && cur < expanded_slots, "Free list index out of bounds");
+        check(cur >= 1 && cur < exp_slots, "Free list index out of bounds");
         check(!seen_free[cur], "Cycle detected in migrated free list");
         check(!is_active[cur], "Free list overlaps an active variable");
         check(pool[cur].type == var_free, "Free list slot lacks VAR_FREE (0x1b) type");
         if (extended_first) {
             if (step < expected_extended) {
-                check(cur == original_slots + step, "Extended prefix not sequential");
+                check(cur == orig_slots + step, "Extended prefix not sequential");
             } else {
                 check(cur == fx.free_order[step - expected_extended],
                       "Native suffix order changed after extended prefix");
@@ -321,7 +341,7 @@ void verify_migrated_pool(const scrvar_expansion::ScrVar* pool,
             if (step < fx.free_order.size()) {
                 check(cur == fx.free_order[step], "Native prefix order changed");
             } else {
-                check(cur == original_slots + (step - fx.free_order.size()),
+                check(cur == orig_slots + (step - fx.free_order.size()),
                       "Extended suffix not sequential");
             }
         }
@@ -332,22 +352,26 @@ void verify_migrated_pool(const scrvar_expansion::ScrVar* pool,
     }
 
     check(free_count == expected_total_free, "Migrated free slot count mismatch");
-    check(1 + fx.active_specs.size() + free_count == expanded_slots,
-          "Total 524,288 slot accounting mismatch");
-    for (uint32_t i = 1; i < expanded_slots; ++i) {
+    check(1 + fx.active_specs.size() + free_count == exp_slots,
+          "Total expanded slot accounting mismatch");
+    for (uint32_t i = 1; i < exp_slots; ++i) {
         check((is_active[i] ^ seen_free[i]) == 1,
               "Every non-zero slot must be either active or free");
     }
 }
 
-void simulate_scr_init_variables(scrvar_expansion::ScrVar* pool) {
+void simulate_scr_init_variables(scrvar_expansion::ScrVar* pool,
+                                 uint32_t exp_slots = scrvar_expansion::expanded_slots) {
+    scrvar_expansion::init_fresh_free_list(pool, exp_slots);
+}
+
+void verify_fresh_free_list(const scrvar_expansion::ScrVar* pool, uint32_t exp_slots) {
     using namespace scrvar_expansion;
-    std::memset(pool, 0, pool_bytes);
-    pool[0].type = 0;
-    pool[0].free = 1u;
-    for (uint32_t i = 1; i < expanded_slots; ++i) {
-        pool[i].type = var_free;
-        pool[i].free = (i + 1 < expanded_slots) ? (i + 1) : 0u;
+    check(pool[0].type == 0 && pool[0].free == 1u, "Fresh free list head mismatch");
+    for (uint32_t i = 1; i < exp_slots; ++i) {
+        check(pool[i].type == var_free, "Fresh free list slot missing VAR_FREE");
+        const uint32_t expected_next = (i + 1 < exp_slots) ? (i + 1) : 0u;
+        check(pool[i].free == expected_next, "Fresh free list link mismatch");
     }
 }
 
@@ -363,8 +387,6 @@ void test_near_bitmap_fallback() {
         bool query(uintptr_t address, MEMORY_BASIC_INFORMATION& info) const noexcept {
             info = {};
             info.BaseAddress = reinterpret_cast<void*>(address & ~uintptr_t{0xfff});
-            // Mark everything at or above image_base as occupied so Window 1 fails,
-            // and expose a free region 256 MiB below image_base in Window 2.
             if (address < image_base && address >= image_base - 0x20000000ull) {
                 info.RegionSize = 0x100000;
                 info.State = MEM_FREE;
@@ -406,7 +428,8 @@ void test_near_bitmap_fallback() {
 }
 
 size_t check_quiescence(const scrvar_expansion::State& state,
-                        uintptr_t native_pool_addr) {
+                        uintptr_t native_pool_addr,
+                        uintptr_t client_native_pool_addr) {
     using namespace scrvar_expansion;
     struct Probe {
         uintptr_t pointer;
@@ -439,16 +462,21 @@ size_t check_quiescence(const scrvar_expansion::State& state,
         uintptr_t pointer;
         bool allowed;
     };
-    const std::array<Case, 10> cases{{
+    const std::array<Case, 15> cases{{
         {state.image + vm_code_begin_rva, false},
         {state.image + vm_code_end_rva - 1, false},
         {state.image + 0x12dba3au, false}, // Scr_DumpScriptThreads stack bitmap LEA
         {state.image + 0x12d7b40u, true},  // SL_GetStringOfSize (unrelated string-table neighbour)
         {state.image + hash_list_rva(state.legacy), false},
         {state.image + variables_ptr_rva(state.legacy), false},
+        {state.image + client_hash_list_rva(state.legacy), false},
+        {state.image + client_variables_ptr_rva(state.legacy), false},
         {native_pool_addr, false},
         {native_pool_addr + original_pool_bytes, false},
+        {client_native_pool_addr, false},
+        {client_native_pool_addr + client_original_pool_bytes, false},
         {reinterpret_cast<uintptr_t>(state.pool), true},
+        {reinterpret_cast<uintptr_t>(state.client_pool), true},
         {reinterpret_cast<uintptr_t>(state.near_bitmap), true},
     }};
 
@@ -545,15 +573,21 @@ size_t verify_disk_text_dumps() {
               std::memcmp(entry.data(), terminal_error_entry, terminal_error_entry_size) == 0,
               "Scr_TerminalError 15-byte prologue mismatch in .text dump");
 
-        // Confirm startup Scr_AllocVariables (0x12df251) still holds 0x1fbd0 and
-        // is absent from the patch manifest so zero PMem is consumed.
-        uint32_t pmem_alloc_imm = 0;
-        check(read_dump_rva(0x12df251u, &pmem_alloc_imm, sizeof(pmem_alloc_imm)) &&
-              pmem_alloc_imm == original_slots,
-              "Unexpected Scr_AllocVariables immediate in .text dump");
+        // Confirm startup Scr_AllocVariables (0x12df251 server / 0x12df256 client)
+        // still holds 0x1fbd0 / 0xfde8 and is absent from the patch manifest.
+        uint32_t pmem_srv_imm = 0, pmem_cli_imm = 0;
+        check(read_dump_rva(0x12df251u, &pmem_srv_imm, sizeof(pmem_srv_imm)) &&
+              pmem_srv_imm == original_slots,
+              "Unexpected Scr_AllocVariables server immediate in .text dump");
+        check(read_dump_rva(0x12df256u, &pmem_cli_imm, sizeof(pmem_cli_imm)) &&
+              pmem_cli_imm == client_original_slots,
+              "Unexpected Scr_AllocVariables client immediate in .text dump");
         check(std::none_of(state.edits.begin(), state.edits.end(),
-                           [](const auto& e) { return e.rva <= 0x12df254u && e.rva + e.size > 0x12df251u; }),
-              "Manifest must not patch startup Scr_AllocVariables (0x12df251)");
+                           [](const auto& e) {
+                               return (e.rva <= 0x12df254u && e.rva + e.size > 0x12df251u) ||
+                                      (e.rva <= 0x12df259u && e.rva + e.size > 0x12df256u);
+                           }),
+              "Manifest must not patch startup Scr_AllocVariables (0x12df251 / 0x12df256)");
 
         ++verified_dumps;
     }
@@ -565,18 +599,29 @@ size_t verify_disk_text_dumps() {
 int main() try {
     using namespace scrvar_expansion;
 
+    static_assert(expanded_slots == 0x400000u && pool_bytes == 256ull * 1024 * 1024);
+    static_assert(client_original_slots == 0xfde8u && client_slots == 0xfde8u);
+    static_assert(client_expanded_slots == 0x40000u && client_pool_bytes == 16ull * 1024 * 1024);
+    static_assert(bitmap_loop_iters == 0x2000u && bitmap_bytes == 0x80040u);
+    static_assert(edit_count == 40);
+
     test_near_bitmap_fallback();
 
-    // Standalone negative & corruption tests for valid_native_pool / migrate_pool.
+    // Standalone negative & corruption tests for valid_native_pool / migrate_pool
+    // across both server and client pool dimensions.
     {
         std::vector<ScrVar> dst(expanded_slots);
         std::vector<ScrVar> bad(original_slots);
         std::vector<uint32_t> hashes(hash_buckets, 0u);
 
         check(!valid_native_pool(nullptr), "Null native pool accepted");
+        check(!valid_native_pool(bad.data(), nullptr, nullptr, 1), "orig_slots < 2 accepted");
         check(!migrate_pool(nullptr, bad.data(), hashes.data()), "Null destination pool accepted");
         check(!migrate_pool(dst.data(), nullptr, hashes.data()), "Null source pool accepted");
         check(!migrate_pool(dst.data(), dst.data(), hashes.data()), "Aliased pool accepted");
+        check(!migrate_pool(dst.data(), bad.data(), hashes.data(), false, nullptr,
+                            original_slots, original_slots),
+              "exp_slots <= orig_slots accepted");
 
         bad[0].type = 5; // invalid sentinel head type
         check(!valid_native_pool(bad.data()), "Corrupt slot 0 type accepted");
@@ -584,6 +629,10 @@ int main() try {
         bad[0].type = 0;
         bad[0].free = original_slots; // out-of-range head
         check(!valid_native_pool(bad.data()), "Out-of-range free head accepted");
+
+        bad[0].free = client_original_slots;
+        check(!valid_native_pool(bad.data(), nullptr, nullptr, client_original_slots),
+              "Out-of-range client free head accepted");
 
         bad[0].free = 1;
         bad[1].type = 1; // active variable linked into free list
@@ -599,39 +648,59 @@ int main() try {
               "migrate_pool accepted cyclic native pool");
     }
 
-    // Standalone migrate_pool validation in both extended_first = false and true modes,
-    // plus fully exhausted native free list (free_tail == 0).
+    // Standalone migrate_pool validation for BOTH 4,194,304-slot server pool and
+    // 262,144-slot client pool in extended_first = false/true + exhausted modes.
     size_t standalone_migrations = 0;
     for (bool ext_first : {false, true}) {
-        const PopulatedNativeFixture fx = make_populated_fixture();
-        std::vector<ScrVar> expanded(expanded_slots);
-        std::vector<uint32_t> hashes = fx.hash_list;
-        size_t remapped = 0;
-        check(migrate_pool(expanded.data(), fx.native_pool.data(), hashes.data(),
-                           ext_first, &remapped),
-              "migrate_pool failed on populated 130,000-slot fixture");
-        check(remapped == fx.expected_remapped && remapped > 30,
-              "migrate_pool remapped sentinel count mismatch");
-        verify_migrated_pool(expanded.data(), hashes.data(), fx, ext_first);
-        ++standalone_migrations;
+        {
+            const PopulatedNativeFixture fx = make_populated_fixture(original_slots, expanded_slots);
+            std::vector<ScrVar> expanded(expanded_slots);
+            std::vector<uint32_t> hashes = fx.hash_list;
+            size_t remapped = 0;
+            check(migrate_pool(expanded.data(), fx.native_pool.data(), hashes.data(),
+                               ext_first, &remapped),
+                  "Server migrate_pool failed on populated 130,000-slot fixture");
+            check(remapped == fx.expected_remapped && remapped > 60,
+                  "Server migrate_pool remapped sentinel count mismatch");
+            verify_migrated_pool(expanded.data(), hashes.data(), fx, ext_first,
+                                 original_slots, expanded_slots);
+            ++standalone_migrations;
+        }
+        {
+            const PopulatedNativeFixture cfx = make_populated_fixture(client_original_slots, client_expanded_slots);
+            std::vector<ScrVar> cexpanded(client_expanded_slots);
+            std::vector<uint32_t> chashes = cfx.hash_list;
+            size_t cremapped = 0;
+            check(migrate_pool(cexpanded.data(), cfx.native_pool.data(), chashes.data(),
+                               ext_first, &cremapped, client_original_slots, client_expanded_slots),
+                  "Client migrate_pool failed on populated 65,000-slot fixture");
+            check(cremapped == cfx.expected_remapped && cremapped > 30,
+                  "Client migrate_pool remapped sentinel count mismatch");
+            verify_migrated_pool(cexpanded.data(), chashes.data(), cfx, ext_first,
+                                 client_original_slots, client_expanded_slots);
+            ++standalone_migrations;
+        }
     }
     {
-        // Exhausted 130,000-slot pool (0 free base slots remaining): migration
-        // must expose all 394,288 new slots cleanly starting at 0x1fbd0.
-        std::vector<ScrVar> full_native(original_slots);
-        full_native[0].type = 0;
-        full_native[0].free = 0;
-        for (uint32_t i = 1; i < original_slots; ++i) {
-            full_native[i].type = 1;
-            full_native[i].parent_id = 1;
-            full_native[i].name_index = key_var_base + i;
+        // Exhausted 130,000-slot server pool & 65,000-slot client pool (0 free base slots).
+        for (const auto [orig_s, exp_s] : {
+                 std::pair{original_slots, expanded_slots},
+                 std::pair{client_original_slots, client_expanded_slots}}) {
+            std::vector<ScrVar> full_native(orig_s);
+            full_native[0].type = 0;
+            full_native[0].free = 0;
+            for (uint32_t i = 1; i < orig_s; ++i) {
+                full_native[i].type = 1;
+                full_native[i].parent_id = 1;
+                full_native[i].name_index = key_var_base + i;
+            }
+            std::vector<ScrVar> expanded(exp_s);
+            check(migrate_pool(expanded.data(), full_native.data(), nullptr, false, nullptr, orig_s, exp_s) &&
+                  expanded[0].free == orig_s &&
+                  expanded[exp_s - 1].free == 0u,
+                  "Exhausted native pool migration failed");
+            ++standalone_migrations;
         }
-        std::vector<ScrVar> expanded(expanded_slots);
-        check(migrate_pool(expanded.data(), full_native.data(), nullptr, false) &&
-              expanded[0].free == original_slots &&
-              expanded[expanded_slots - 1].free == 0u,
-              "Exhausted native pool migration failed");
-        ++standalone_migrations;
     }
 
     size_t guards_checked = 0;
@@ -651,9 +720,9 @@ int main() try {
         State state;
         check(state.prepare(base, legacy), "State::prepare failed");
         check(!state.prepare(base, legacy), "Second State::prepare accepted");
-        check(state.pool != nullptr && state.near_bitmap != nullptr,
-              "State::prepare failed to allocate 32 MiB pool or near bitmap");
-        check(state.edits.size() == edit_count, "Unexpected edit count");
+        check(state.pool != nullptr && state.client_pool != nullptr && state.near_bitmap != nullptr,
+              "State::prepare failed to allocate 256 MiB server pool, 16 MiB client pool, or near bitmap");
+        check(state.edits.size() == edit_count, "Unexpected edit count (expected 40)");
         check(std::is_sorted(state.edits.begin(), state.edits.end(),
                              [](const auto& a, const auto& b) { return a.rva < b.rva; }),
               "Edits must be sorted by ascending RVA");
@@ -666,17 +735,28 @@ int main() try {
         check(capacity_guard_read::disjoint(manifests),
               "ScrVar manifest rejected by capacity_guard_read::disjoint");
 
-        // Verify all 18 immediate edits, the loop-count edit, and all 3 RIP-relative
-        // bitmap LEA displacements.
+        // Verify all 18 server immediate edits (0x1fbd0 -> 0x400000), all 18 client
+        // immediate edits (0xfde8 -> 0x40000), the loop-count edit (0xfd -> 0x2000),
+        // and all 3 RIP-relative bitmap LEA displacements.
         for (const uint32_t imm_rva : immediate_sites) {
             const auto it = std::find_if(state.edits.begin(), state.edits.end(),
                                          [&](const auto& e) { return e.rva == imm_rva; });
-            check(it != state.edits.end() && it->size == 4, "Missing 0x1fbd0 immediate edit");
+            check(it != state.edits.end() && it->size == 4, "Missing server 0x1fbd0 immediate edit");
             uint32_t orig_val = 0, repl_val = 0;
             std::memcpy(&orig_val, it->original.data(), 4);
             std::memcpy(&repl_val, it->replacement.data(), 4);
             check(orig_val == original_slots && repl_val == expanded_slots,
-                  "Immediate edit bytes do not map 0x1fbd0 -> 0x80000");
+                  "Server immediate edit bytes do not map 0x1fbd0 -> 0x400000");
+        }
+        for (const uint32_t cli_rva : client_immediate_sites) {
+            const auto it = std::find_if(state.edits.begin(), state.edits.end(),
+                                         [&](const auto& e) { return e.rva == cli_rva; });
+            check(it != state.edits.end() && it->size == 4, "Missing client 0xfde8 immediate edit");
+            uint32_t orig_val = 0, repl_val = 0;
+            std::memcpy(&orig_val, it->original.data(), 4);
+            std::memcpy(&repl_val, it->replacement.data(), 4);
+            check(orig_val == client_original_slots && repl_val == client_expanded_slots,
+                  "Client immediate edit bytes do not map 0xfde8 -> 0x40000");
         }
         {
             const auto it = std::find_if(state.edits.begin(), state.edits.end(),
@@ -716,7 +796,7 @@ int main() try {
             };
         }
 
-        // Confirm every single edit is enclosed by a guard window and matches its bytes.
+        // Confirm every single one of the 40 edits is enclosed by a guard window and matches its bytes.
         for (const auto& edit : state.edits) {
             const auto* guarded = memory.at(edit.rva, edit.size);
             check(guarded != nullptr &&
@@ -754,16 +834,22 @@ int main() try {
                   "Cross-build Scr_InitVariables bytes were not rejected");
         }
 
-        // Prepare live fixture pointers in SimulatedImage for quiescence, refusal,
-        // rollback, activation, and restoration checks.
-        PopulatedNativeFixture fx = make_populated_fixture();
+        // Prepare live server & client fixture pointers in SimulatedImage.
+        PopulatedNativeFixture fx = make_populated_fixture(original_slots, expanded_slots);
+        PopulatedNativeFixture cfx = make_populated_fixture(client_original_slots, client_expanded_slots);
         std::vector<ScrVar> live_native_pool = fx.native_pool;
         std::vector<uint32_t> live_hash_list = fx.hash_list;
+        std::vector<ScrVar> live_client_native_pool = cfx.native_pool;
+        std::vector<uint32_t> live_client_hash_list = cfx.hash_list;
         sim.variables_ptr(legacy) = live_native_pool.data();
         sim.hash_list_ptr(legacy) = live_hash_list.data();
+        sim.client_variables_ptr(legacy) = live_client_native_pool.data();
+        sim.client_hash_list_ptr(legacy) = live_client_hash_list.data();
 
         quiescence_cases += check_quiescence(
-            state, reinterpret_cast<uintptr_t>(live_native_pool.data()));
+            state,
+            reinterpret_cast<uintptr_t>(live_native_pool.data()),
+            reinterpret_cast<uintptr_t>(live_client_native_pool.data()));
 
         // Every single byte in every guard window must refuse activation with 0 writes.
         for (const auto& guard : guards) {
@@ -779,14 +865,15 @@ int main() try {
                       state.stage == Stage::guards &&
                       state.failed_guard == guard.rva &&
                       writes == 0 &&
-                      sim.variables_ptr(legacy) == live_native_pool.data(),
+                      sim.variables_ptr(legacy) == live_native_pool.data() &&
+                      sim.client_variables_ptr(legacy) == live_client_native_pool.data(),
                       "Mutated context guard byte did not refuse activation cleanly");
                 *byte ^= 0x80;
                 ++guards_checked;
             }
         }
 
-        // Null native pool sets Stage::pool_uninitialized without writing code.
+        // Null server native pool sets Stage::pool_uninitialized without writing code.
         sim.variables_ptr(legacy) = nullptr;
         {
             size_t writes = 0;
@@ -797,11 +884,11 @@ int main() try {
             check(!state.apply(absolute, read, count_write) &&
                   state.stage == Stage::pool_uninitialized &&
                   writes == 0,
-                  "Uninitialized native pool should pause transiently without code writes");
+                  "Uninitialized server native pool should pause transiently without code writes");
         }
         sim.variables_ptr(legacy) = live_native_pool.data();
 
-        // Corrupt native pool sets Stage::pool_invalid without writing code.
+        // Corrupt server native pool sets Stage::pool_invalid without writing code.
         live_native_pool[0].free = original_slots;
         {
             size_t writes = 0;
@@ -812,16 +899,33 @@ int main() try {
             check(!state.apply(absolute, read, count_write) &&
                   state.stage == Stage::pool_invalid &&
                   writes == 0,
-                  "Invalid native pool should refuse without code writes");
+                  "Invalid server native pool should refuse without code writes");
         }
         live_native_pool[0].free = fx.native_pool[0].free;
 
+        // Non-null but corrupt CLIENT native pool MUST ALSO refuse with Stage::pool_invalid
+        // and 0 code writes BEFORE patching!
+        live_client_native_pool[0].free = client_original_slots;
+        {
+            size_t writes = 0;
+            auto count_write = [&](uint32_t at, const void* in, size_t size) {
+                ++writes;
+                return write(at, in, size);
+            };
+            check(!state.apply(absolute, read, count_write) &&
+                  state.stage == Stage::pool_invalid &&
+                  writes == 0 &&
+                  sim.variables_ptr(legacy) == live_native_pool.data() &&
+                  sim.client_variables_ptr(legacy) == live_client_native_pool.data(),
+                  "Invalid client native pool did not refuse before code patch");
+        }
+        live_client_native_pool[0].free = cfx.native_pool[0].free;
+
         // Transaction refusal, mid-transaction before/after-write atomic rollback,
-        // and foreign-owner rollback refusal across all 22 edits.
+        // and foreign-owner rollback refusal across all 40 edits.
         for (size_t failure = 0; failure < state.edits.size(); ++failure) {
             const uint32_t rva = state.edits[failure].rva;
 
-            // Direct Transaction refusal when an edit byte changes after guard check.
             *memory.at(rva, 1) ^= 1;
             size_t writes = 0;
             weapon_patch::Transaction refused;
@@ -834,9 +938,6 @@ int main() try {
             memory.rows = baseline;
             ++refusals;
 
-            // Simulated mid-transaction write failure inside State::apply (before and
-            // after writing edit[failure]): code must roll back completely, and
-            // variables_ptr + hash_list must remain untouched.
             for (bool after : {false, true}) {
                 size_t index = 0;
                 bool injected = false;
@@ -854,12 +955,13 @@ int main() try {
                       state.transaction.rollback_ok &&
                       memory.rows == baseline &&
                       sim.variables_ptr(legacy) == live_native_pool.data() &&
-                      live_hash_list == fx.hash_list,
+                      sim.client_variables_ptr(legacy) == live_client_native_pool.data() &&
+                      live_hash_list == fx.hash_list &&
+                      live_client_hash_list == cfx.hash_list,
                       "Mid-transaction write failure did not atomically roll back");
                 ++rollbacks;
             }
 
-            // Foreign-owner refusal on restore if another hook overwrote one of our edits.
             weapon_patch::Transaction tx;
             check(tx.apply(state.edits, read, write), "Apply standalone transaction");
             *memory.at(rva, 1) ^= 0x80;
@@ -872,17 +974,21 @@ int main() try {
             ++foreign;
         }
 
-        // Full live-wrapper activation, pool/hash migration verification,
-        // capacity_guard_read::original coexistence, extended slot allocation,
-        // and clean restoration back to the native pool.
+        // Case A: Full live-wrapper activation when BOTH server and client pools
+        // are already allocated & populated by Scr_AllocVariables / Scr_InitVariables.
         check(state.apply(absolute, read, write, /*extended_first=*/false) &&
               state.active.load() &&
               state.stage == Stage::ready &&
               state.remapped_sentinels == fx.expected_remapped &&
-              sim.variables_ptr(legacy) == state.pool,
-              "State::apply failed to activate and swap gScrVarGlob[0].scriptVariables");
+              state.client_remapped_sentinels == cfx.expected_remapped &&
+              sim.variables_ptr(legacy) == state.pool &&
+              sim.client_variables_ptr(legacy) == state.client_pool,
+              "State::apply failed to activate and swap server & client scriptVariables");
         check(!state.apply(absolute, read, write), "Second State::apply accepted while active");
-        verify_migrated_pool(state.pool, live_hash_list.data(), fx, /*extended_first=*/false);
+        verify_migrated_pool(state.pool, live_hash_list.data(), fx, /*extended_first=*/false,
+                             original_slots, expanded_slots);
+        verify_migrated_pool(state.client_pool, live_client_hash_list.data(), cfx, /*extended_first=*/false,
+                             client_original_slots, client_expanded_slots);
 
         // Verify sibling components reading overlapping guarded routines through
         // capacity_guard_read::original still see exact unpatched retail bytes.
@@ -894,32 +1000,54 @@ int main() try {
         check(state.validate_guards(original_abs),
               "capacity_guard_read::original failed to reconstruct unpatched bytes");
 
-        // Allocate an extended slot (>= 0x1fbd0) using key 0x3fbd0 (which used to be
-        // old_sentinel_0 and is now a valid varId reference key 0x20000 + 0x1fbd0!):
-        // verify hash lookup succeeds without colliding with 0xa0000, and verify
-        // can_restore() refuses while the extended slot is live.
+        // Allocate extended server slot (0x1fbd0 -> key 0x3fbd0, non-colliding with 0x420000)
+        // AND extended client slot (0xfde8 -> key 0x2fde8, non-colliding with 0x60000),
+        // verifying hash lookups and restore refusal for each independently.
         {
-            constexpr uint32_t ext_slot = original_slots; // 0x1fbd0
-            const uint32_t saved_free = state.pool[ext_slot].free;
-            state.pool[ext_slot].type = 2;
-            state.pool[ext_slot].parent_id = 0x111u;
-            state.pool[ext_slot].name_index = key_var_base + ext_slot; // 0x3fbd0!
-            const uint16_t b = hash_bucket(0x111u, state.pool[ext_slot].name_index);
-            const uint32_t prev_head = live_hash_list[b];
-            state.pool[ext_slot].hash_next = prev_head;
-            live_hash_list[b] = ext_slot;
+            constexpr uint32_t srv_ext = original_slots; // 0x1fbd0
+            const uint32_t saved_srv_free = state.pool[srv_ext].free;
+            state.pool[srv_ext].type = 2;
+            state.pool[srv_ext].parent_id = 0x111u;
+            state.pool[srv_ext].name_index = key_var_base + srv_ext; // 0x3fbd0
+            const uint16_t sb = hash_bucket(0x111u, state.pool[srv_ext].name_index);
+            const uint32_t prev_shead = live_hash_list[sb];
+            state.pool[srv_ext].hash_next = prev_shead;
+            live_hash_list[sb] = srv_ext;
 
-            check(find_variable_index(state.pool, live_hash_list.data(), 0x111u, 0x3fbd0ull) == ext_slot &&
-                  find_variable_index(state.pool, live_hash_list.data(), 0x111u, new_sentinel_0) == 20u,
-                  "Extended varId 0x1fbd0 (key 0x3fbd0) collided with shifted sentinel 0xa0000");
+            check(find_variable_index(state.pool, live_hash_list.data(), 0x111u, 0x3fbd0ull, expanded_slots) == srv_ext &&
+                  find_variable_index(state.pool, live_hash_list.data(), 0x111u, new_sentinel_0, expanded_slots) == 20u,
+                  "Extended server varId 0x1fbd0 (key 0x3fbd0) collided with shifted sentinel 0x420000");
             check(!state.can_restore() && !state.restore(read, write),
-                  "Restore must refuse while an extended variable (>= 0x1fbd0) is live");
+                  "Restore must refuse while an extended server variable (>= 0x1fbd0) is live");
 
-            // Free the extended slot back to VAR_FREE and unlink from hash bucket.
-            live_hash_list[b] = prev_head;
-            state.pool[ext_slot] = ScrVar{};
-            state.pool[ext_slot].type = var_free;
-            state.pool[ext_slot].free = saved_free;
+            live_hash_list[sb] = prev_shead;
+            state.pool[srv_ext] = ScrVar{};
+            state.pool[srv_ext].type = var_free;
+            state.pool[srv_ext].free = saved_srv_free;
+        }
+        {
+            constexpr uint32_t cli_ext = client_original_slots; // 0xfde8
+            const uint32_t saved_cli_free = state.client_pool[cli_ext].free;
+            state.client_pool[cli_ext].type = 2;
+            state.client_pool[cli_ext].parent_id = 0x111u;
+            state.client_pool[cli_ext].name_index = key_var_base + cli_ext; // 0x2fde8
+            const uint16_t cb = hash_bucket(0x111u, state.client_pool[cli_ext].name_index);
+            const uint32_t prev_chead = live_client_hash_list[cb];
+            state.client_pool[cli_ext].hash_next = prev_chead;
+            live_client_hash_list[cb] = cli_ext;
+
+            check(find_variable_index(state.client_pool, live_client_hash_list.data(),
+                                      0x111u, 0x2fde8ull, client_expanded_slots) == cli_ext &&
+                  find_variable_index(state.client_pool, live_client_hash_list.data(),
+                                      0x111u, client_new_sentinel_0, client_expanded_slots) == 20u,
+                  "Extended client varId 0xfde8 (key 0x2fde8) collided with shifted sentinel 0x60000");
+            check(!state.can_restore() && !state.restore(read, write),
+                  "Restore must refuse while an extended client variable (>= 0xfde8) is live");
+
+            live_client_hash_list[cb] = prev_chead;
+            state.client_pool[cli_ext] = ScrVar{};
+            state.client_pool[cli_ext].type = var_free;
+            state.client_pool[cli_ext].free = saved_cli_free;
         }
 
         check(state.can_restore() &&
@@ -927,78 +1055,141 @@ int main() try {
               !state.active.load() &&
               state.stage == Stage::none &&
               memory.rows == baseline &&
-              sim.variables_ptr(legacy) == live_native_pool.data(),
-              "State::restore failed to roll back code, sentinels, and pool pointer");
+              sim.variables_ptr(legacy) == live_native_pool.data() &&
+              sim.client_variables_ptr(legacy) == live_client_native_pool.data(),
+              "State::restore failed to roll back code, sentinels, and server/client pool pointers");
 
-        // Confirm restored native pool is valid and 0x3fbd0/0x3fbd1 lookups work again.
-        check(valid_native_pool(live_native_pool.data()),
-              "Restored native pool failed valid_native_pool");
+        // Confirm BOTH restored server and client native pools are valid and old sentinel lookups work again.
+        check(valid_native_pool(live_native_pool.data(), nullptr, nullptr, original_slots),
+              "Restored server native pool failed valid_native_pool");
         for (const auto& spec : fx.active_specs) {
             check(live_native_pool[spec.slot].name_index == spec.name_index,
-                  "Restored variable nameIndex mismatch");
+                  "Restored server variable nameIndex mismatch");
             if (spec.hashed) {
                 check(find_variable_index(live_native_pool.data(), live_hash_list.data(),
                                           spec.parent_id, spec.name_index, original_slots) == spec.slot,
-                      "Restored native hash table lost a variable");
+                      "Restored server native hash table lost a variable");
+            }
+        }
+        check(valid_native_pool(live_client_native_pool.data(), nullptr, nullptr, client_original_slots),
+              "Restored client native pool failed valid_native_pool");
+        for (const auto& spec : cfx.active_specs) {
+            check(live_client_native_pool[spec.slot].name_index == spec.name_index,
+                  "Restored client variable nameIndex mismatch");
+            if (spec.hashed) {
+                check(find_variable_index(live_client_native_pool.data(), live_client_hash_list.data(),
+                                          spec.parent_id, spec.name_index, client_original_slots) == spec.slot,
+                      "Restored client native hash table lost a variable");
             }
         }
 
-        // Re-activate and test Scr_InitVariables hooks + on_after_init_variables
-        // free-list rotation (0 -> 0x1fbd0 -> ... -> 0x7ffff -> 1 -> ... -> 0x1fbcf -> 0).
+        // Case B: Activation when client_variables_ptr == nullptr (uninitialized at
+        // early frontend startup before Scr_AllocVariables(1) has run):
+        // client_pool must be initialized as a fresh 262,144-slot free list
+        // [0 -> 1 -> ... -> 0x3ffff -> 0] and assigned to client_variables_ptr.
+        sim.client_variables_ptr(legacy) = nullptr;
+        check(state.apply(absolute, read, write, /*extended_first=*/true) &&
+              state.active.load() &&
+              state.client_remapped_sentinels == 0 &&
+              sim.variables_ptr(legacy) == state.pool &&
+              sim.client_variables_ptr(legacy) == state.client_pool,
+              "Activation with null client_variables_ptr failed");
+        verify_fresh_free_list(state.client_pool, client_expanded_slots);
+
+        // Also exercise the 5-arg explicit-pointer apply overload after restoring Case B.
+        check(state.can_restore() &&
+              state.restore(read, write) &&
+              sim.client_variables_ptr(legacy) == nullptr,
+              "Restore from null-client activation did not restore client_variables_ptr = nullptr");
+        {
+            ScrVar* explicit_ptr = live_native_pool.data();
+            check(state.apply(explicit_ptr, live_hash_list.data(), absolute, read, write, false) &&
+                  explicit_ptr == state.pool &&
+                  state.restore(explicit_ptr, live_hash_list.data(), read, write) &&
+                  explicit_ptr == live_native_pool.data(),
+                  "5-arg apply/restore source-compatibility overload failed");
+        }
+
+        // Re-activate via image wrapper and test Scr_InitVariables(0) & Scr_InitVariables(1)
+        // hooks + on_after_init_variables free-list rotation for BOTH server and client!
         check(state.apply(absolute, read, write, /*extended_first=*/true) && state.active.load(),
               "Reactivation with extended_first failed");
 
-        sim.variables_ptr(legacy) = live_native_pool.data(); // simulate stale pointer before reset
-        state.on_before_init_variables(/*instance=*/1);      // client instance 1 must be ignored
-        check(sim.variables_ptr(legacy) == live_native_pool.data(),
-              "Client instance 1 mutated server scriptVariables pointer");
+        sim.variables_ptr(legacy) = live_native_pool.data();
+        sim.client_variables_ptr(legacy) = live_client_native_pool.data();
+        state.on_before_init_variables(/*instance=*/2); // out-of-range instance ignored
+        check(sim.variables_ptr(legacy) == live_native_pool.data() &&
+              sim.client_variables_ptr(legacy) == live_client_native_pool.data(),
+              "Out-of-range instance 2 mutated scriptVariables pointers");
+
+        state.on_before_init_variables(/*instance=*/1);
+        check(sim.variables_ptr(legacy) == live_native_pool.data() &&
+              sim.client_variables_ptr(legacy) == state.client_pool,
+              "on_before_init_variables(1) must update only client scriptVariables pointer");
+
         state.on_before_init_variables(/*instance=*/0);
-        check(sim.variables_ptr(legacy) == state.pool,
-              "on_before_init_variables(0) did not restore expanded pool pointer");
+        check(sim.variables_ptr(legacy) == state.pool &&
+              sim.client_variables_ptr(legacy) == state.client_pool,
+              "on_before_init_variables(0) did not restore expanded server pool pointer");
 
-        simulate_scr_init_variables(state.pool);
-        state.on_after_init_variables(/*instance=*/1, /*extended_first=*/true);
-        check(state.pool[0].free == 1u, "Client instance 1 rotated server free list");
+        simulate_scr_init_variables(state.pool, expanded_slots);
+        simulate_scr_init_variables(state.client_pool, client_expanded_slots);
+
         state.on_after_init_variables(/*instance=*/0, /*extended_first=*/false);
-        check(state.pool[0].free == 1u, "extended_first == false rotated server free list");
+        state.on_after_init_variables(/*instance=*/1, /*extended_first=*/false);
+        check(state.pool[0].free == 1u && state.client_pool[0].free == 1u,
+              "extended_first == false rotated free list");
 
+        // Rotate client instance 1 first: server must remain untouched at 1u.
+        state.on_after_init_variables(/*instance=*/1, /*extended_first=*/true);
+        check(state.pool[0].free == 1u, "on_after_init_variables(1, true) touched server pool");
+        check(state.client_pool[0].free == client_original_slots &&
+              state.client_pool[client_expanded_slots - 1].free == 1u &&
+              state.client_pool[client_original_slots - 1].free == 0u,
+              "on_after_init_variables(1, true) client free-list splice boundaries wrong");
+        check(!rotate_free_list_extended_first(state.client_pool, client_original_slots, client_expanded_slots),
+              "Second rotation on already-rotated client free list should return false");
+
+        // Rotate server instance 0.
         state.on_after_init_variables(/*instance=*/0, /*extended_first=*/true);
         check(state.pool[0].free == original_slots &&
               state.pool[expanded_slots - 1].free == 1u &&
               state.pool[original_slots - 1].free == 0u,
-              "on_after_init_variables(0, true) free-list splice boundaries wrong");
+              "on_after_init_variables(0, true) server free-list splice boundaries wrong");
         check(!rotate_free_list_extended_first(state.pool),
-              "Second rotation on already-rotated free list should return false");
+              "Second rotation on already-rotated server free list should return false");
 
-        // Walk all 524,287 free slots in the rotated list and verify exact order.
-        {
-            std::vector<uint8_t> visited(expanded_slots, 0);
-            uint32_t cur = state.pool[0].free;
+        // Walk all 4,194,303 server free slots AND all 262,143 client free slots!
+        for (const auto [target_pool, orig_s, exp_s] : {
+                 std::tuple{state.pool, original_slots, expanded_slots},
+                 std::tuple{state.client_pool, client_original_slots, client_expanded_slots}}) {
+            std::vector<uint8_t> visited(exp_s, 0);
+            uint32_t cur = target_pool[0].free;
             size_t count = 0;
-            const size_t ext_span = expanded_slots - original_slots;
+            const size_t ext_span = exp_s - orig_s;
             while (cur != 0) {
-                check(cur >= 1 && cur < expanded_slots && !visited[cur],
+                check(cur >= 1 && cur < exp_s && !visited[cur],
                       "Rotated free list out-of-bounds or cyclic");
-                check(state.pool[cur].type == var_free,
+                check(target_pool[cur].type == var_free,
                       "Rotated free list slot missing VAR_FREE type");
                 const uint32_t expected_slot = (count < ext_span)
-                    ? static_cast<uint32_t>(original_slots + count)
+                    ? static_cast<uint32_t>(orig_s + count)
                     : static_cast<uint32_t>(1 + (count - ext_span));
                 check(cur == expected_slot,
-                      "Rotated free list did not visit [0x1fbd0..0x7ffff] then [1..0x1fbcf]");
+                      "Rotated free list did not visit [orig_s..exp_s-1] then [1..orig_s-1]");
                 visited[cur] = 1;
-                cur = state.pool[cur].free;
+                cur = target_pool[cur].free;
                 ++count;
             }
-            check(count == expanded_slots - 1,
-                  "Rotated free list did not contain exact 524,287 free slots");
+            check(count == exp_s - 1,
+                  "Rotated free list did not contain exact exp_s - 1 free slots");
             ++rotation_checks;
         }
     }
 
     const size_t verified_dumps = verify_disk_text_dumps();
 
-    std::cout << standalone_migrations << " standalone 524,288-slot migrations, "
+    std::cout << standalone_migrations << " standalone (4,194,304 server / 262,144 client) migrations, "
               << guards_checked << " context-guard byte mutations, "
               << refusals << " edit-site refusals, "
               << rollbacks << " mid-transaction rollbacks, "

@@ -34,7 +34,7 @@ uintptr_t wrapper(native_bridge::Code& code,uintptr_t target) {
 }
 uintptr_t worker_wrapper(native_bridge::Code& code,uintptr_t target) {
     native_bridge::Bytes out;out.add({0x41,0x55,0x41,0x56,0x41,0x57,0x49,0x89,0xcd});
-    for(unsigned char reg:{0xbe,0xbf,0xbb}){out.add({0x49,reg});out.number(sentinel);}
+    for(const unsigned char reg:{uint8_t{0xbe},uint8_t{0xbf},uint8_t{0xbb}}){out.add({0x49,reg});out.number(sentinel);}
     out.add({0x68,0x02,0x02,0,0,0x9d,0xff,0x15,2,0,0,0,0xeb,8});out.number(target);
     out.add({0x9c,0x41,0x59,0x4d,0x89,0x75,0,0x4d,0x89,0x7d,8,0x4d,0x89,0x5d,16,0x4d,0x89,0x4d,24,
              0x41,0x5f,0x41,0x5e,0x41,0x5d,0xc3});
@@ -93,9 +93,129 @@ void migration_cases() {
     pool.back()^=1;
     check(!migration.activate(pool),"Activation ignored changed snapshot");
 }
+void wine_below_image_cases() {
+    struct WineOs {
+        struct Region {uintptr_t begin,end;DWORD state;};
+        std::vector<Region> regions;
+        bool query(uintptr_t address,MEMORY_BASIC_INFORMATION& info) const noexcept {
+            for(const auto& r:regions)if(address>=r.begin && address<r.end) {
+                const auto page=address&~uintptr_t{0xfff};
+                info={};info.BaseAddress=reinterpret_cast<void*>(page);
+                info.RegionSize=r.end-page;info.State=r.state;return true;
+            }
+            return false;
+        }
+        bool available(uintptr_t at,size_t bytes) const noexcept {
+            const auto end=at+((bytes+0xfff)&~size_t{0xfff});
+            for(const auto& r:regions)if(at>=r.begin && end<=r.end && r.state==MEM_FREE)return true;
+            return false;
+        }
+        void* fixed(uintptr_t at,size_t bytes,DWORD) const noexcept {
+            return (at%near_memory::granularity)==0 && available(at,bytes)?reinterpret_cast<void*>(at):nullptr;
+        }
+        void* bounded(uintptr_t lowest,uintptr_t highest_end,size_t bytes,DWORD) const noexcept {
+            const auto span=(bytes+0xfff)&~size_t{0xfff};
+            for(auto at=lowest;at+span-1<=highest_end;at+=near_memory::granularity)
+                if(available(at,bytes))return reinterpret_cast<void*>(at);
+            return nullptr;
+        }
+        void release(void*) const noexcept {}
+    };
+
+    // 1. Exact Wine 0x140000000 layout simulation with [0x140000000, 0x1c0000000) blocked.
+    constexpr uintptr_t wine_base=0x140000000ull;
+    WineOs os;
+    os.regions={
+        {0x00010000ull,0x100000000ull,MEM_COMMIT},
+        {0x100000000ull,wine_base,MEM_FREE},
+        {wine_base,wine_base+0x80000000ull,MEM_COMMIT},
+    };
+    for(const bool legacy:{false,true}) {
+        const auto* storage=zone_expansion::allocate_storage_with(os,wine_base,legacy);
+        const auto storage_va=reinterpret_cast<uintptr_t>(storage);
+        check(storage!=nullptr && storage_va>=0x100000000ull && storage_va+zone_expansion::storage_size<=wine_base,
+            "Wine 0x140000000 below-image zone storage placement failed");
+        for(const auto& site:zone_profile::sites) {
+            if(site.kind==zone_profile::Kind::image_relative) {
+                const auto target=storage_va+zone_expansion::tables[site.table].offset+site.field;
+                const auto delta=static_cast<int64_t>(target)-static_cast<int64_t>(wine_base);
+                check(delta>=INT32_MIN && delta<0,"Wine below-image zone image_relative delta out of negative int32 range");
+                const auto disp32=static_cast<int32_t>(delta);
+                check(static_cast<int64_t>(wine_base)+disp32==static_cast<int64_t>(target),
+                    "Wine below-image zone image_relative disp32 failed round-trip");
+            } else if(site.kind==zone_profile::Kind::relative || site.kind==zone_profile::Kind::diagnostic_consumer) {
+                const auto rva=legacy?site.legacy:site.current;
+                const auto end=wine_base+rva+(site.kind==zone_profile::Kind::diagnostic_consumer?7u:site.size);
+                const auto target=storage_va+zone_expansion::tables[site.table].offset+
+                    (site.kind==zone_profile::Kind::diagnostic_consumer?0u:site.field);
+                const auto delta=static_cast<int64_t>(target)-static_cast<int64_t>(end);
+                check(delta>=INT32_MIN && delta<0,"Wine below-image zone RIP delta out of negative int32 range");
+                const auto disp32=static_cast<int32_t>(delta);
+                check(static_cast<int64_t>(end)+disp32==static_cast<int64_t>(target),
+                    "Wine below-image zone RIP disp32 failed round-trip");
+            }
+        }
+    }
+
+    // 2. End-to-end Win32 State::prepare with [image, image + 0x80000000) blocked in real virtual memory.
+    constexpr size_t below_window=0x40000000;
+    constexpr size_t image_span=0x1e000000;
+    constexpr size_t above_block=0x62000000; // image_span + above_block == 0x80000000 (2 GiB)
+    unsigned char* image_mem=nullptr;
+    void* blocker=nullptr;
+    for(int attempt=0;attempt<4 && !image_mem;++attempt) {
+        auto* probe=static_cast<unsigned char*>(VirtualAlloc(nullptr,below_window+image_span+above_block,MEM_RESERVE,PAGE_NOACCESS));
+        check(probe!=nullptr,"Reserve 3 GiB virtual probe arena");
+        const uintptr_t candidate=reinterpret_cast<uintptr_t>(probe)+below_window;
+        VirtualFree(probe,0,MEM_RELEASE);
+        image_mem=static_cast<unsigned char*>(VirtualAlloc(reinterpret_cast<void*>(candidate),image_span,MEM_RESERVE,PAGE_READWRITE));
+        if(!image_mem)continue;
+        blocker=VirtualAlloc(reinterpret_cast<void*>(candidate+image_span),above_block,MEM_RESERVE,PAGE_NOACCESS);
+        if(!blocker){VirtualFree(image_mem,0,MEM_RELEASE);image_mem=nullptr;}
+    }
+    check(image_mem!=nullptr && blocker!=nullptr,"Construct blocked-above-image Win32 arena");
+    const uintptr_t base=reinterpret_cast<uintptr_t>(image_mem);
+    // Populate minimal valid PE64 header so native_bridge::Code::prepare also exercises its below-image fallback.
+    check(VirtualAlloc(image_mem,0x1000,MEM_COMMIT,PAGE_READWRITE)!=nullptr,"Commit PE header page");
+    auto* dos=reinterpret_cast<IMAGE_DOS_HEADER*>(image_mem);
+    dos->e_magic=IMAGE_DOS_SIGNATURE;
+    dos->e_lfanew=0x80;
+    auto* nt=reinterpret_cast<IMAGE_NT_HEADERS64*>(image_mem+0x80);
+    nt->Signature=IMAGE_NT_SIGNATURE;
+    nt->OptionalHeader.SizeOfImage=0x1d75bc00;
+
+    for(const bool legacy:{false,true}) {
+        zone_expansion::State state;
+        check(state.prepare(base,legacy) && state.edits.size()==135,"End-to-end below-image zone_expansion::State::prepare failed");
+        check(reinterpret_cast<uintptr_t>(state.storage)<base,"zone_expansion::State::prepare did not place storage below image");
+        check(reinterpret_cast<uintptr_t>(state.code.data())<base,"native_bridge::Code::prepare did not place code below image");
+        for(size_t i=0;i<state.edits.size();++i) {
+            const auto& edit=state.edits[i];
+            const auto& site=zone_profile::sites[i];
+            if(site.kind==zone_profile::Kind::image_relative) {
+                int32_t disp32{};
+                memcpy(&disp32,edit.replacement.data()+site.operand,4);
+                check(disp32<0,"Below-image zone image_relative disp32 must be negative");
+                check(static_cast<int64_t>(base)+disp32==static_cast<int64_t>(state.table(site.table)+site.field),
+                    "Below-image zone image_relative disp32 did not resolve to table + field");
+            } else if(site.kind==zone_profile::Kind::relative || site.kind==zone_profile::Kind::diagnostic_consumer) {
+                const unsigned op_off=site.kind==zone_profile::Kind::diagnostic_consumer?3u:site.operand;
+                const uintptr_t origin=base+edit.rva+(site.kind==zone_profile::Kind::diagnostic_consumer?7u:edit.size);
+                const uintptr_t expected=state.table(site.table)+(site.kind==zone_profile::Kind::diagnostic_consumer?0u:site.field);
+                int32_t disp32{};
+                memcpy(&disp32,edit.replacement.data()+op_off,4);
+                check(disp32<0,"Below-image zone RIP disp32 must be negative");
+                check(static_cast<int64_t>(origin)+disp32==static_cast<int64_t>(expected),
+                    "Below-image zone RIP disp32 did not resolve to table + field");
+            }
+        }
+    }
+    VirtualFree(blocker,0,MEM_RELEASE);
+    VirtualFree(image_mem,0,MEM_RELEASE);
+}
 }
 int main() {
-    migration_cases();size_t cases=0;
+    migration_cases();wine_below_image_cases();size_t cases=0;
     for(bool legacy:{false,true}) {
         Image image;check(image.memory!=nullptr,"Reserve pinned image fixture");
         zone_expansion::State state;

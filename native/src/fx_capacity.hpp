@@ -152,6 +152,47 @@ uint32_t fold(uint32_t checksum, const unsigned char* rows, Hash&& hash) {
     return checksum;
 }
 
+template<class Os>
+unsigned char* allocate_storage_with(const Os& os, uintptr_t image) noexcept {
+    if(!image)return nullptr;
+    constexpr uintptr_t preferred_first = 0x20000000;
+    constexpr uintptr_t preferred_last = 0x60000000;
+    if(image <= UINTPTR_MAX - (preferred_last + storage_size)) {
+        if(auto* memory = static_cast<unsigned char*>(
+                near_memory::allocate_with(os, image + preferred_first, image + preferred_last,
+                                           image + preferred_last + storage_size, storage_size,
+                                           MEM_RESERVE | MEM_COMMIT))) {
+            return memory;
+        }
+    }
+    uintptr_t min_rel_origin = UINTPTR_MAX;
+    uintptr_t max_rel_origin = 0;
+    for(const auto& site : relocations) {
+        const uintptr_t off = site.relative ? (uintptr_t{site.rva} + 7) : original_root;
+        if(off < min_rel_origin)min_rel_origin = off;
+        if(off > max_rel_origin)max_rel_origin = off;
+    }
+    if(image > UINTPTR_MAX - max_rel_origin)return nullptr;
+    const uintptr_t origin_min = image + min_rel_origin;
+    const uintptr_t origin_max = image + max_rel_origin;
+    constexpr uintptr_t reach = 0x7ff00000;
+    const uintptr_t low = origin_max > reach
+        ? std::max<uintptr_t>(near_memory::granularity, origin_max - reach)
+        : near_memory::granularity;
+    const uintptr_t limit = origin_min <= UINTPTR_MAX - reach
+        ? origin_min + reach
+        : (UINTPTR_MAX & ~(near_memory::granularity - 1));
+    const size_t span = (storage_size + 0xfff) & ~size_t{0xfff};
+    if(limit <= low || span >= limit - low)return nullptr;
+    return static_cast<unsigned char*>(
+        near_memory::allocate_with(os, low, limit - storage_size, limit,
+                                   storage_size, MEM_RESERVE | MEM_COMMIT));
+}
+
+inline unsigned char* allocate_storage(uintptr_t image) noexcept {
+    return allocate_storage_with(near_memory::Windows{}, image);
+}
+
 struct State {
     static constexpr std::array<uint32_t, 5> wire_rvas{0x1eaef4, 0x7b5a4d, 0x1a7bc77, 0x1af368c, 0x1af7697};
 
@@ -176,10 +217,10 @@ struct State {
         return wire_prepared && std::find(wire_edits.begin(), wire_edits.end(), index) != wire_edits.end();
     }
 
-    bool prepare(uintptr_t image) {
+    template<class Os>
+    bool prepare_with(const Os& os, uintptr_t image) {
         if(storage)return false;
-        storage = static_cast<unsigned char*>(near_memory::allocate(image + 0x20000000, image + 0x60000000,
-            image + 0x60000000 + storage_size, storage_size));
+        storage = allocate_storage_with(os, image);
         if(!storage)return false;
 
         edits.assign(std::begin(fixed), std::end(fixed));
@@ -187,9 +228,8 @@ struct State {
             weapon_patch::Edit edit{site.rva, 7, {}, {}};
             std::copy(site.original.begin(), site.original.end(), edit.original.begin());
             edit.replacement = edit.original;
-            const auto target = reinterpret_cast<intptr_t>(storage) + site.storage_offset;
-            const auto origin = static_cast<intptr_t>(image) +
-                static_cast<intptr_t>(site.relative ? edit.rva + 7 : original_root);
+            const auto target = static_cast<int64_t>(reinterpret_cast<uintptr_t>(storage) + site.storage_offset);
+            const auto origin = static_cast<int64_t>(image + (site.relative ? uintptr_t{edit.rva} + 7 : original_root));
             const auto distance = target - origin;
             if(distance < INT32_MIN || distance > INT32_MAX)return false;
             const auto displacement = static_cast<int32_t>(distance);
@@ -216,6 +256,10 @@ struct State {
         for(const auto& edit : fixed)
             if(edit.rva >= 0xab300)ranges.push_back({image + edit.rva - 0x40, image + edit.rva + edit.size + 0x40});
         return weapon_patch::Transaction::valid(edits);
+    }
+
+    bool prepare(uintptr_t image) {
+        return prepare_with(near_memory::Windows{}, image);
     }
 
     bool quiescent(native_compat::PausedThreads& threads) const {
