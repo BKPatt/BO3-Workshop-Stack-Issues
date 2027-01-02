@@ -21,11 +21,15 @@ struct Record {
 static_assert(sizeof(Record)==record_size && alignof(Record)==8);
 inline constexpr size_t round_pages(size_t bytes) {return (bytes+granularity-1)&~(granularity-1);}
 
+// MEMORYSTATUSEX::ullAvailPhys excludes reclaimable Windows Standby file cache
+// and routinely drops below 1 GiB during .ff/.xpak streaming even when several
+// GiB of Standby RAM and commit charge remain available.
 inline uint32_t growth_count(uint32_t capacity,uint64_t physical,uint64_t commit,uint64_t total) {
+    (void)physical;
     if(capacity<original_records || capacity>=maximum_records)return 0;
     const auto reserve=std::min<uint64_t>(1024ull*1024*1024,total/8);
-    if(physical<=reserve || commit<=reserve)return 0;
-    const auto budget=std::min(physical-reserve,commit-reserve)/8;
+    if(commit<=reserve)return 0;
+    const auto budget=(commit-reserve)/8;
     return static_cast<uint32_t>(std::min<uint64_t>({std::max<uint32_t>(128,capacity/2),
         budget/record_size,maximum_records-capacity}));
 }
@@ -126,8 +130,7 @@ public:
         if(free>=required)return true;
         auto count=growth_count(capacity_,physical,commit_available,total);
         const auto reserve=std::min<uint64_t>(1024ull*1024*1024,total/8);
-        const auto page_budget=physical>reserve && commit_available>reserve?
-            std::min(physical-reserve,commit_available-reserve)/8:0;
+        const auto page_budget=commit_available>reserve?(commit_available-reserve)/8:0;
         for(;count>=required-free && count;count=count==1?0:count/2) {
             const auto next=capacity_+count;
             const auto needed=round_pages(size_t{next-original_records}*record_size);

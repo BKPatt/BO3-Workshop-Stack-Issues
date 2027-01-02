@@ -1,0 +1,6 @@
+Workshop Stack 1.3.1
+
+- Fixed severe slow-motion lag and high ping in later rounds when stacking 18-player, bot, and character mods across stock and custom maps (GitHub #56; follow-up to #49/#52/#55): expanded both the server GSC and client CSC script-variable hash tables 64x from 65,536 to 4,194,304 buckets (16 MiB each outside PMem) across all 28 VM hash lookup/insert/unlink sites (including constant-folded "origin" distance queries) on both Steam builds, eliminating hash-chain degradation once active variables climb into the hundreds of thousands or millions.
+- Fixed false "Exceeded limit of 49152 'image' assets" (and material, sparse asset-entry, asset-header, and sound-bank) pool-growth refusals when large custom-map XPAK/fastfile reads fill RAM with reclaimable Windows Standby cache: on-demand pool growth now gates on available commit memory above the 1 GiB headroom reserve rather than uncached physical RAM.
+
+Close BO3 and let Steam download the update, then activate Workshop Stack in MODS and confirm READY.

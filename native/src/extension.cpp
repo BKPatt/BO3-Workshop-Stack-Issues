@@ -462,10 +462,11 @@ image_capacity::State expanded_images;
 // Optional: xmodel headers beyond the native 11,264, up to the 16,384 that the
 // renderer's 14-bit draw-key model field encodes (activate_model_expansion).
 model_mesh_expansion::State expanded_models;
-// Optional: server GSC variable pool expanded 32x (130,000 -> 4,194,304 slots)
-// and client CSC variable pool expanded ~4x (65,000 -> 262,144 slots), plus
-// cross-thread Scr_TerminalError recovery (activate_scrvar_expansion;
-// GitHub #49, #52, #55).
+// Optional: server GSC variable pool expanded 32x (130,000 -> 4,194,304 slots),
+// client CSC variable pool expanded ~4x (65,000 -> 262,144 slots), server/client
+// gScrVarGlob[0/1].hashList tables expanded 64x (65,536 -> 4,194,304 buckets),
+// plus cross-thread Scr_TerminalError recovery (activate_scrvar_expansion;
+// GitHub #49, #52, #55, #56).
 scrvar_expansion::State expanded_scrvars;
 script_terminal_recovery::DeferredDrop deferred_script_drop;
 script_terminal_recovery::SvFrameFn native_sv_frame{};
@@ -6591,10 +6592,13 @@ WeaponPass scrvar_pass(const char*& last) {
         log("SCRVAR EXPANSION debug: extended variable IDs %u-%u are used first",scrvar_expansion::original_slots,
             scrvar_expansion::expanded_slots-1);
     if(result==WeaponPass::ready)
-        log("SCRVAR EXPANSION ready instructions=%zu server_slots=%u->%u client_slots=%u->%u pool=%p client_pool=%p near_bitmap=%p remapped_sentinels=%zu+%zu",
+        log("SCRVAR EXPANSION ready instructions=%zu server_slots=%u->%u client_slots=%u->%u hash_buckets=%zu->%zu pool=%p client_pool=%p hash_pool=%p client_hash_pool=%p near_bitmap=%p near_thunks=%p remapped_sentinels=%zu+%zu",
             expanded_scrvars.edits.size(),scrvar_expansion::original_slots,scrvar_expansion::expanded_slots,
             scrvar_expansion::client_original_slots,scrvar_expansion::client_expanded_slots,
-            expanded_scrvars.pool,expanded_scrvars.client_pool,expanded_scrvars.near_bitmap,
+            scrvar_expansion::original_hash_buckets,scrvar_expansion::expanded_hash_buckets,
+            expanded_scrvars.pool,expanded_scrvars.client_pool,
+            expanded_scrvars.hash_pool,expanded_scrvars.client_hash_pool,
+            expanded_scrvars.near_bitmap,expanded_scrvars.near_thunks,
             expanded_scrvars.remapped_sentinels,expanded_scrvars.client_remapped_sentinels);
     else if(result==WeaponPass::refused)
         log("SCRVAR EXPANSION refused (%s) guard=%x error=%d rva=%x rollback_ok=%d",last,expanded_scrvars.failed_guard,
@@ -6618,7 +6622,7 @@ void activate_scrvar_expansion(const game_build::Profile& profile) {
         std::filesystem::exists(win_paths::extended(std::filesystem::path(self).parent_path()/L"debug_scrvars_extended_first"),missing));
     try {
         if(!expanded_scrvars.prepare(base,legacy)) {
-            log("SCRVAR EXPANSION unavailable: pool or near bitmap could not be prepared; native %u kept",
+            log("SCRVAR EXPANSION unavailable: pools, hash tables, near bitmap, or near thunks could not be prepared; native %u kept",
                 scrvar_expansion::original_slots);
             return;
         }

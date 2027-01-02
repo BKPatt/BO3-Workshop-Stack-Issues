@@ -1,8 +1,8 @@
 # BO3 Workshop Stack — experimental Workshop mod
 
-**Version 1.3.0 — December 31, 2026:** expands the server script-variable pool 32× (130,000 → 4,194,304 slots, 256 MiB outside PMem) and the client script-variable pool ~4× (65,000 → 262,144 slots, 16 MiB outside PMem) with safe server-thread `Scr_TerminalError` main-thread `ERR_DROP` recovery to fix Round 18–21 crashes in 18-player/bot/character stacks (GitHub #55), fixes missing weapon textures in standalone and stacked gun mods by capturing per-provider XPAK dependencies before priority displacement, scheduling companion weapon-pool fastfiles/XPAKs (`ritz_pool_*`, `ritz_mod_audio`, `cp_mod`, `zm_levelcommon`) and reindexing XPAK streams after map-time zone loads, and adds Linux (Steam Play / Proton & Wine) long-path, locale, `\??\Z:\` device-path, below-image near-memory and Gamescope/Wayland dialog compatibility fixes. See CHANGELOG.md and VERIFICATION.md for exact validation.
+**Version 1.3.1 — January 1, 2027:** expands both the server GSC (`gScrVarGlob[0].hashList`) and client CSC (`gScrVarGlob[1].hashList`) script-variable hash tables 64× (65,536 → 4,194,304 buckets, 16 MiB each outside PMem) across all 28 VM hash lookup/insert/unlink sites (including constant-folded `"origin"` distance queries) to fix severe slow-motion lag and high local ping in later rounds when stacking 18-player, bot and character mods across stock and custom maps (GitHub #56), and gates on-demand asset/sound pool growth on available commit memory above the 1 GiB reserve rather than uncached physical RAM so Windows Standby file cache no longer causes false `"Exceeded limit of 49152 'image' assets"` refusals on large custom maps (retaining all 1.3.0 4,194,304 server / 262,144 client `ScrVar` pool, gun-mod XPAK/companion-pool texture streaming, and Linux/Proton & Wine fixes). See CHANGELOG.md and VERIFICATION.md for exact validation.
 
-Version 1.3.0 is published on the existing [Steam Workshop item](https://steamcommunity.com/sharedfiles/filedetails/?id=3798094543). Its DLL SHA-256 is `02d870ff5a3df68172cfe82decb4d88c520f47fd38796ac14c4fa14cbe943c7c`. Steam confirmed the upload, and the public description and change notes were verified.
+Version 1.3.1 is published on the existing [Steam Workshop item](https://steamcommunity.com/sharedfiles/filedetails/?id=3798094543). Its DLL SHA-256 is `f79ce773427c7377e24bb4761a170632bfe46a03fa2daad0496a4a7ed92ac749`. Steam confirmed the upload, and the public description and change notes were verified.
 
 Select multiple installed Steam Workshop mods through BO3's existing **MODS** menu. The extension retains the selections, loads their fastfiles together, and keeps Workshop maps available through the normal map selector.
 
@@ -64,7 +64,7 @@ While hosting, Workshop Stack also checks the other players in the lobby. After 
 
 ## Supported game builds
 
-Windows x64 Steam app **311210**. Version 1.2.8 recognizes three exact executables:
+Windows x64 Steam app **311210**. Version 1.3.1 recognizes three exact executables:
 
 | Steam build | Executable SHA-256 |
 | --- | --- |
@@ -81,7 +81,7 @@ No game executable or other creators' Workshop files are modified on disk. The l
 ## Troubleshooting
 
 - **No READY editor:** activate Workshop Stack first and reopen MODS. If activation fails, inspect its `bo3_stack.log` in `steamapps/workshop/content/311210/3798094543`.
-- **Unsupported executable:** the error shows the observed SHA-256 and supported identities. Version 1.2.8 supports 24784313, 21201493, and pre-2023 10631950. Close BO3 and let Steam finish downloading the update before activating the loader. Unknown hashes stop before applying hooks.
+- **Unsupported executable:** the error shows the observed SHA-256 and supported identities. Version 1.3.1 supports 24784313, 21201493, and pre-2023 10631950. Close BO3 and let Steam finish downloading the update before activating the loader. Unknown hashes stop before applying hooks.
 - **Refused initialization / no ready status:** the loader displays a specific startup reason and records it in `bo3_stack.log`. Restart BO3 after addressing that reason. A loaded DLL alone is not successful initialization. If using T7, let it finish attaching first.
 - **Missing `bp_core_mod.ff` or another language fastfile:** the old Workshop upload contained English only. The current package includes all 12 Mod Tools language variants. Let Steam finish downloading the update before restarting BO3.
 - **Already attached:** rerunning the helper checks the existing extension's ready status; it does not attach a second copy. To update the DLL, close BO3 first.

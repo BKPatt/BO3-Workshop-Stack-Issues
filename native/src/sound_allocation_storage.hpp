@@ -53,12 +53,19 @@ public:
         }
         std::memcpy(rows_,original.data(),sizeof(original));captured_=true;(void)image;return true;
     }
+    static constexpr bool within_budget(size_t bytes,uint64_t physical,uint64_t commit_available,uint64_t total) noexcept {
+        (void)physical;
+        // MEMORYSTATUSEX::ullAvailPhys excludes reclaimable Windows Standby file
+        // cache and routinely drops below 1 GiB during .ff/.xpak streaming even
+        // when several GiB of Standby RAM and commit charge remain available.
+        const auto reserve=std::min<uint64_t>(1024ull*1024*1024,total/8);
+        if(commit_available<=reserve || bytes>(commit_available-reserve)/8)return false;
+        return true;
+    }
     static bool commit(void* at,size_t bytes) noexcept {
         MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);
-        if(!GlobalMemoryStatusEx(&memory))return false;
-        const auto reserve=std::min<uint64_t>(1024ull*1024*1024,memory.ullTotalPhys/8);
-        if(memory.ullAvailPhys<=reserve || memory.ullAvailPageFile<=reserve ||
-            bytes>std::min(memory.ullAvailPhys-reserve,memory.ullAvailPageFile-reserve)/8)return false;
+        if(!GlobalMemoryStatusEx(&memory) ||
+            !within_budget(bytes,memory.ullAvailPhys,memory.ullAvailPageFile,memory.ullTotalPhys))return false;
         return VirtualAlloc(at,bytes,MEM_COMMIT,PAGE_READWRITE)!=nullptr;
     }
     template<class Commit> bool ensure_free(Commit commit_pages) noexcept {

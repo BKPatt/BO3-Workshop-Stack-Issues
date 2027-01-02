@@ -38,10 +38,28 @@ int main() {
     check(!storage.ensure_spare(8*gib,8*gib,16*gib,[&](void*,size_t){++refused;return false;}) &&
         refused==8 && storage.capacity()==32 && !storage.committed() && *storage.last_address()==&native.back(),
         "Commit failure published records or skipped fallback");
-    check(!storage.ensure_spare(gib,8*gib,16*gib,commit) &&
-        !storage.ensure_spare(8*gib,gib,16*gib,commit),"Memory headroom ignored");
-    check(!storage.ensure_spare(gib+record_size*8,8*gib,16*gib,commit) && !storage.committed(),
-        "Page rounding exceeded the available memory budget");
+    constexpr uint64_t mib=1024ull*1024;
+    check(!growth_count(32,8*gib,gib,16*gib) &&
+        !growth_count(32,200*mib,512*mib,4*gib) &&
+        growth_count(32,200*mib,512*mib+5*record_size*8,4*gib)==5 &&
+        growth_count(32,445206528ull,6687375360ull,16*gib)==128 &&
+        growth_count(32,445206528ull,gib+5*record_size*8,16*gib)==5,
+        "Sound bank growth_count ignored Standby-cache or commit budget");
+    check(!storage.ensure_spare(8*gib,gib,16*gib,commit) &&
+        !storage.ensure_spare(445206528ull,gib,16*gib,commit) &&
+        !storage.ensure_spare(200*mib,512*mib,4*gib,commit),"Commit headroom ignored");
+    check(!storage.ensure_spare(8*gib,gib+record_size*8,16*gib,commit) && !storage.committed(),
+        "Page rounding exceeded the available commit budget");
+    {
+        Storage tight;
+        check(tight.prepare(native),"Prepare tight commit-budget sound storage");
+        constexpr uint64_t minimum_page_budget=granularity+size_t{original_records+1}*record_size;
+        check(!tight.ensure_spare(8*gib,gib+minimum_page_budget*8-1,16*gib,commit) && !tight.committed(),
+            "Combined page-commit and sort-scratch budget overflowed");
+        check(tight.ensure_spare(445206528ull,gib+minimum_page_budget*8,16*gib,commit) &&
+            tight.capacity()==original_records+1 && tight.committed()==granularity,
+            "Standby-cached physical RAM blocked partial commit-budget sound growth");
+    }
     size_t commits{};
     check(!storage.ensure_slots(2,8*gib,8*gib,16*gib,[&](void*,size_t){++commits;return true;},
         [](uint32_t)->Record*{return nullptr;}) && !commits && storage.capacity()==32 &&
@@ -50,7 +68,7 @@ int main() {
     std::vector<Record*> retained;
     while(storage.capacity()<4096) {
         const auto old_capacity=storage.capacity();
-        check(storage.ensure_spare(8*gib,8*gib,16*gib,commit),"Demand growth failed");
+        check(storage.ensure_spare(445206528ull,6687375360ull,16*gib,commit),"Demand growth failed");
         check(storage.find_free()==old_capacity,"New free records did not follow occupied records");
         for(uint32_t i=old_capacity;i<storage.capacity();++i) {
             auto* record=storage.at(i);

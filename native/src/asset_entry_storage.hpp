@@ -89,9 +89,12 @@ public:
     template<class Allocate>
     bool grow(uintptr_t& head, uint32_t allocated, Budget budget, Allocate allocate) noexcept {
         if (!base_ || head || allocated != slots_ - 1 || slots_ == maximum_slots) return false;
+        // MEMORYSTATUSEX::ullAvailPhys excludes reclaimable Windows Standby file
+        // cache and routinely drops below 1 GiB during .ff/.xpak streaming even
+        // when several GiB of Standby RAM and commit charge remain available.
         const auto reserve = std::min<uint64_t>(1024ull * 1024 * 1024, budget.total_physical / 8);
-        if (budget.physical <= reserve || budget.commit <= reserve) return false;
-        const auto room = std::min(budget.physical - reserve, budget.commit - reserve) / 8;
+        if (budget.commit <= reserve) return false;
+        const auto room = (budget.commit - reserve) / 8;
         auto count = std::min<uint64_t>({std::max<uint64_t>(2048, slots_ / 2),
             maximum_slots - slots_, room / stride});
         // Windows commits whole pages. Account for the actual allocation and

@@ -16,7 +16,11 @@ int main() {
         "Verified TTF header layout missing or truncated");
     check(!supported(9,264) && !supported(47,32) && !supported(54,32) && !supported(48,24) &&
         !supported(49,32) && !supported(0,0) && supported(47,24) && supported(54,24) && supported(48,32),"Unsupported type or header layout enabled");
-    check(!growth_bytes(pool,100,8*gib,16*gib) && !growth_bytes(pool,8*gib,100,16*gib),"Low-memory headroom ignored");
+    check(!growth_bytes(pool,8*gib,100,16*gib) && !growth_bytes(pool,8*gib,gib,16*gib) &&
+        !growth_bytes(pool,4*gib,gib/2,4*gib),"Low-commit headroom ignored");
+    check(growth_bytes(pool,100,8*gib,16*gib)==128*24 &&
+        growth_bytes(pool,445206528ull,6687375360ull,16*gib)==128*24,
+        "Standby-cached physical RAM refused small-pool growth");
     const auto bytes=growth_bytes(pool,8*gib,8*gib,16*gib);
     check(bytes==128*24,"Small-pool growth policy changed");
     check(!storage.grow(pool,bytes,[](size_t)->void*{return nullptr;}) && !pool.free_head && pool.capacity==2 && !storage.committed,"Allocation failure mutated the pool");
@@ -92,10 +96,14 @@ int main() {
         strings.free_head=*static_cast<void**>(*it);++strings.allocated;
     }
     check(!strings.free_head && strings.allocated==783 && string_storage.committed==retained,"Stringtable unload/reload grew or lost headers");
-    check(!growth_bytes(strings,gib,8*gib,16*gib) && !growth_bytes(strings,8*gib,gib,16*gib),"Stringtable memory reserve ignored");
+    check(!growth_bytes(strings,8*gib,gib,16*gib) && !growth_bytes(strings,445206528ull,gib,16*gib),
+        "Stringtable commit reserve ignored");
+    check(growth_bytes(strings,445206528ull,6687375360ull,16*gib)==size_t{391}*32 &&
+        growth_bytes(strings,gib,8*gib,16*gib)==size_t{391}*32,
+        "Standby-cached physical RAM capped or refused stringtable growth");
     const auto budget=gib+128*32*8;
-    check(growth_bytes(strings,budget,8*gib,16*gib)==128*32,"Stringtable byte budget ignored header size");
-    check(growth_bytes(strings,budget-1,8*gib,16*gib)==127*32,"Partial growth ignored the available memory budget");
+    check(growth_bytes(strings,445206528ull,budget,16*gib)==128*32,"Stringtable commit budget ignored header size");
+    check(growth_bytes(strings,445206528ull,budget-1,16*gib)==127*32,"Partial growth ignored the available commit budget");
     check(!string_storage.grow(strings,128*32+1),"Misaligned stringtable allocation accepted");
     for(const uint32_t size:{0u,8u,25u,264u,392u}) {
         auto bad=strings;bad.item_size=size;
@@ -150,7 +158,10 @@ int main() {
         }
         check(!metadata.free_head && metadata.allocated==metadata.capacity && mixed.committed==retained_before,"Metadata reload allocated unnecessarily");
         check(std::all_of(old.begin(),old.end(),[](uint64_t value){return value==0x5a5a5a5a5a5a5a5aull;}),"Original metadata changed");
-        check(!growth_bytes(metadata,gib,8*gib,16*gib) && !growth_bytes(metadata,8*gib,gib,16*gib),"Metadata memory reserve ignored");
+        check(!growth_bytes(metadata,8*gib,gib,16*gib) &&
+            growth_bytes(metadata,445206528ull,6687375360ull,16*gib)==growth_bytes(metadata,8*gib,8*gib,16*gib) &&
+            growth_bytes(metadata,445206528ull,6687375360ull,16*gib)>0,
+            "Metadata commit reserve or Standby-cache policy failed");
         check(!mixed.grow(metadata,128*size+1),"Misaligned metadata stride accepted");
     }
     Pool wrong_type{original.data(),168,2,0,2,nullptr};

@@ -221,15 +221,24 @@ int main(int argc,char** argv) try {
         check(state.restore(read,write) && reinterpret_cast<const uintptr_t*>(memory.at(profile::sorted_rva,8*6))[5]==0x7ff6deadbeefull,
             "Relocated sort was not returned to the native list");
         memory.rows=baseline;state.sorted[5]=native_sorted[5];
+        constexpr uint64_t mib=1024ull*1024;
         asset_capacity::Pool pool{native.memory,header_size,original_slots,0,original_slots,nullptr};
-        check(!state.storage.grow(pool,gib,8*gib,16*gib),"Low physical headroom ignored");
-        check(!state.storage.grow(pool,8*gib,gib,16*gib),"Low commit headroom ignored");
-        check(!state.storage.grow(pool,8*gib,8*gib,16*gib,[](void*,size_t){return false;}) &&
+        check(!state.storage.grow(pool,8*gib,gib,16*gib) &&
+            !state.storage.grow(pool,445206528ull,gib,16*gib) &&
+            !state.storage.grow(pool,2*gib,512*mib,4*gib),"Low commit headroom ignored");
+        check(!state.storage.grow(pool,8*gib,gib+granularity*8-1,16*gib) &&
+            !state.storage.grow(pool,200*mib,512*mib+granularity*8-1,4*gib) && !state.storage.committed(),
+            "Page-rounded material commit exceeded budget");
+        check(!state.storage.grow(pool,200*mib,512*mib+granularity*8,4*gib,[](void*,size_t){return false;}) &&
+            !state.storage.grow(pool,445206528ull,6687375360ull,16*gib,[](void*,size_t){return false;}) &&
             state.storage.capacity()==original_slots && !pool.free_head && !state.storage.committed(),"Commit refusal mutated material pool");
         std::vector<void*> live;
         while(state.storage.capacity()<maximum_slots) {
             const auto previous=state.storage.capacity();
-            check(state.storage.grow(pool,8*gib,8*gib,16*gib),"Material demand failed before final encoded ID");
+            const uint64_t commit_budget=previous==original_slots?gib+granularity*8:6687375360ull;
+            check(state.storage.grow(pool,445206528ull,commit_budget,16*gib),"Material demand failed before final encoded ID");
+            if(previous==original_slots)check(state.storage.capacity()==original_slots+static_cast<uint32_t>(granularity/header_size) &&
+                state.storage.committed()==granularity,"Partial commit budget did not cap material growth");
             for(uint32_t i=previous;i<state.storage.capacity();++i) {
                 auto item=pool.free_head;check(item==state.storage.at(i) && state.storage.index_of(item)==i,"Material IDs moved or skipped");
                 pool.free_head=*static_cast<void**>(item);++pool.allocated;
@@ -238,7 +247,7 @@ int main(int argc,char** argv) try {
             for(auto item:live)for(size_t n=0;n<header_size;++n)check(static_cast<unsigned char*>(item)[n]==0xa6,"Material growth damaged live header state");
         }
         check(pool.capacity==maximum_slots && pool.allocated==maximum_slots && !pool.free_head &&
-            !state.storage.grow(pool,8*gib,8*gib,16*gib) && !state.storage.at(maximum_slots),"Material ID representation overflowed");
+            !state.storage.grow(pool,445206528ull,6687375360ull,16*gib) && !state.storage.at(maximum_slots),"Material ID representation overflowed");
         for(uint32_t i=0;i<maximum_slots;++i)check(state.storage.distances()[i]==
             (i<original_slots?distances[i]:0x7f7f7f7f),"Material distance migration or initialization changed");
         for(auto item:live){*static_cast<void**>(item)=pool.free_head;pool.free_head=item;--pool.allocated;}

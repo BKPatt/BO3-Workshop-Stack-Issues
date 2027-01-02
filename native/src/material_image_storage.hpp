@@ -61,11 +61,15 @@ public:
     }
     template<class Commit>
     bool grow(asset_capacity::Pool& pool,uint64_t physical,uint64_t commit,uint64_t total,Commit reserve) {
+        (void)physical;
         if(!extra_ || pool.original!=original_ || pool.item_size!=header_size || pool.singleton || pool.free_head ||
            pool.capacity!=static_cast<int32_t>(capacity_) || pool.allocated!=pool.capacity || capacity_>=maximum_slots)return false;
+        // MEMORYSTATUSEX::ullAvailPhys excludes reclaimable Windows Standby file
+        // cache and routinely drops below 1 GiB during .ff/.xpak streaming even
+        // when several GiB of Standby RAM and commit charge remain available.
         const auto headroom=std::min<uint64_t>(1024ull*1024*1024,total/8);
-        if(physical<=headroom || commit<=headroom)return false;
-        const auto budget=std::min(physical-headroom,commit-headroom)/8;
+        if(commit<=headroom)return false;
+        const auto budget=(commit-headroom)/8;
         auto count=static_cast<uint32_t>(std::min<uint64_t>({std::max<uint32_t>(128,capacity_/2),
             budget/header_size,maximum_slots-capacity_}));
         for(;count;count=count==1?0:std::max<uint32_t>(1,count/2)) {

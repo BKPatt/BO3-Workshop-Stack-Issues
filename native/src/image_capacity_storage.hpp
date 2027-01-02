@@ -148,11 +148,14 @@ public:
         return UINT32_MAX;
     }
     template<class Commit> bool grow(asset_capacity::Pool& pool,uint64_t physical,uint64_t commit,uint64_t total,Commit allocate) {
+        (void)physical;
+        // MEMORYSTATUSEX::ullAvailPhys excludes reclaimable Windows Standby file
+        // cache and routinely drops below 1 GiB during .ff/.xpak streaming even
+        // when several GiB of Standby RAM and commit charge remain available.
         const auto headroom=std::min<uint64_t>(1024ull*1024*1024,total/8);
         if(!captured_ || capacity_!=original_images || pool.original!=original_ || pool.item_size!=header_size ||
            pool.capacity!=original_images || pool.singleton || pool.free_head || pool.allocated!=pool.capacity ||
-           physical<=headroom || commit<=headroom ||
-           extra_bytes>std::min(physical-headroom,commit-headroom)/8 || !allocate(extra_,extra_bytes))return false;
+           commit<=headroom || extra_bytes>(commit-headroom)/8 || !allocate(extra_,extra_bytes))return false;
         memset(extra_,0,extra_bytes);
         for(size_t n=0;n<maximum_images-original_images;++n)*reinterpret_cast<void**>(extra_+n*header_size)=
             n+1<maximum_images-original_images?extra_+(n+1)*header_size:nullptr;

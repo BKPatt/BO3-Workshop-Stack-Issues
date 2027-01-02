@@ -207,11 +207,19 @@ int main(int argc,char** argv) {
             }
             check(state.restore(read,write) && memory.rows==original_memory,"Image startup rollback changed native state");
             check(state.apply(absolute,read,write,true),"Reapply image readers");
-            check(!storage.grow(pool,1,1,1),"Image growth accepted low memory");
+            constexpr uint64_t mib=1024ull*1024;
+            constexpr uint64_t gib=1024ull*mib;
+            bool attempted=false;
+            check(!storage.grow(pool,1,1,1) &&
+                !storage.grow(pool,8*gib,gib,16*gib,[&](void*,size_t){attempted=true;return true;}) &&
+                !storage.grow(pool,8*gib,gib+image_capacity::extra_bytes*8-1,16*gib,[&](void*,size_t){attempted=true;return true;}) &&
+                !storage.grow(pool,2*gib,512*mib,4*gib,[&](void*,size_t){attempted=true;return true;}) &&
+                !storage.grow(pool,200*mib,512*mib+image_capacity::extra_bytes*8-1,4*gib,[&](void*,size_t){attempted=true;return true;}) &&
+                !attempted,"Image growth accepted low commit memory");
             const auto before=pool;
-            check(!storage.grow(pool,32ull<<30,32ull<<30,64ull<<30,[](void*,size_t){return false;}) &&
-                !memcmp(&before,&pool,sizeof(pool)),"Image failed commit changed native pool");
-            check(storage.grow(pool,32ull<<30,32ull<<30,64ull<<30),"Image header growth");
+            check(!storage.grow(pool,200*mib,512*mib+image_capacity::extra_bytes*8,4*gib,[&](void*,size_t){attempted=true;return false;}) &&
+                attempted && !memcmp(&before,&pool,sizeof(pool)),"Image failed commit changed native pool");
+            check(storage.grow(pool,445206528ull,6687375360ull,16*gib),"Image header growth refused Standby-cached RAM");
             check(pool.capacity==image_capacity::maximum_images,"Image maximum changed");
             for(uint32_t n=image_capacity::original_images;n<image_capacity::maximum_images;++n) {
                 check(reinterpret_cast<uintptr_t>(pool.free_head)==storage.address(n),"Image native free list lost header order");

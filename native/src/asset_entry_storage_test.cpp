@@ -56,8 +56,40 @@ int main() {
         "Allocation failure accepted");
     check(attempts && !head && storage.slots() == capacity && storage.committed() == bytes,
         "Failed allocation changed published state");
-    check(!storage.grow(head, allocated, {0, 0, 32ull << 30}), "Low memory accepted growth");
+    constexpr uint64_t mib = 1024ull * 1024;
+    constexpr uint64_t gib = 1024ull * mib;
+    check(!storage.grow(head, allocated, {0, 0, 32 * gib}) &&
+        !storage.grow(head, allocated, {8 * gib, gib, 16 * gib}) &&
+        !storage.grow(head, allocated, {8 * gib, gib + 4096 * 8 - 1, 16 * gib}) &&
+        !storage.grow(head, allocated, {2 * gib, 512 * mib, 4 * gib}) &&
+        !storage.grow(head, allocated, {2 * gib, 512 * mib + 4096 * 8 - 1, 4 * gib}),
+        "Low commit memory accepted growth");
     check(!storage.grow(head, allocated - 1, ample), "Inconsistent allocation count accepted");
+    {
+        Storage low_ram;
+        check(low_ram.prepare(base), "Prepare 4 GiB low-RAM reserve storage");
+        uintptr_t low_ram_head = 0;
+        check(low_ram.grow(low_ram_head, native_slots - 1, {200 * mib, 512 * mib + 4096 * 8, 4 * gib}) &&
+            low_ram_head && low_ram.committed() == 4096,
+            "4 GiB total_physical / 8 (512 MiB) commit reserve did not allow one-page growth");
+    }
+    {
+        Storage standby;
+        check(standby.prepare(base), "Prepare Standby-cache budget storage");
+        uintptr_t standby_head = 0;
+        check(standby.grow(standby_head, native_slots - 1, {445206528ull, gib + 4096 * 8, 16 * gib}) &&
+            standby_head && standby.slots() == native_slots + static_cast<uint32_t>(4096 / stride) &&
+            standby.committed() == 4096,
+            "Partial commit budget did not cap sparse entry growth to one page");
+        uint32_t standby_allocated = native_slots - 1;
+        while (standby_head) {
+            memcpy(&standby_head, reinterpret_cast<void*>(standby_head), sizeof(standby_head));
+            ++standby_allocated;
+        }
+        check(standby.grow(standby_head, standby_allocated, {445206528ull, 6687375360ull, 16 * gib}) &&
+            standby_head && standby.segments() == 2,
+            "Standby-cached physical RAM refused sparse entry growth");
+    }
     for (const auto pointer : live) {
         memcpy(reinterpret_cast<void*>(pointer), &head, sizeof(head));
         head = pointer;

@@ -309,6 +309,17 @@ void run(bool legacy,const std::filesystem::path& directory) {
     std::cout<<(legacy?"21201493":"24784313")<<": original128 fatal; native700 allocations, unload/reload300; 28 write failures; 5 guards; "<<unwind_cases<<" unwind; "<<state.ranges.size()*2<<" retained-pointer checks passed\n";
 }
 void storage_tests(const std::filesystem::path& capture) {
+    constexpr uint64_t gib=1024ull*1024*1024;
+    constexpr size_t first_growth=size_t{sound_allocation::original_rows}*sound_allocation::stride;
+    static_assert(!sound_allocation::Storage::within_budget(first_growth,8*gib,gib,16*gib));
+    static_assert(!sound_allocation::Storage::within_budget(first_growth,8*gib,gib+first_growth*8-1,16*gib));
+    static_assert(sound_allocation::Storage::within_budget(first_growth,445206528ull,6687375360ull,16*gib));
+    static_assert(sound_allocation::Storage::within_budget(first_growth,0,gib+first_growth*8,16*gib));
+    static_assert(!sound_allocation::Storage::within_budget(first_growth,4*gib,gib/2,4*gib));
+    static_assert(sound_allocation::Storage::within_budget(first_growth,0,gib/2+first_growth*8,4*gib));
+    check(sound_allocation::Storage::within_budget(first_growth,445206528ull,6687375360ull,16*gib) &&
+        !sound_allocation::Storage::within_budget(first_growth,8*gib,gib,16*gib),
+        "Sound ledger Standby-cache or commit headroom policy failed");
     Native native(false);auto read=[&](uint32_t at,void* out,size_t n){return native.read(at,out,n);};
     sound_allocation::Storage storage;check(storage.prepare() && storage.capture(native.address(),read),"Storage capture");
     auto failing=[](void*,size_t){return false;};

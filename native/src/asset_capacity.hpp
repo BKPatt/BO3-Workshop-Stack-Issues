@@ -139,13 +139,17 @@ inline void* allocate_headers(int type,size_t bytes) noexcept {
     return block;
 }
 inline size_t growth_bytes(const Pool& pool,uint64_t available_physical,uint64_t available_commit,uint64_t total_physical) {
+    (void)available_physical;
     if(pool.singleton || !pool.original || pool.free_head || pool.capacity<=0 ||
        pool.allocated!=pool.capacity || !supported_size(pool.item_size))return 0;
+    // MEMORYSTATUSEX::ullAvailPhys excludes reclaimable Windows Standby file
+    // cache and routinely drops below 1 GiB during .ff/.xpak streaming even
+    // when several GiB of Standby RAM and commit charge remain available.
     const uint64_t reserve=std::min<uint64_t>(1024ull*1024*1024,total_physical/8);
-    if(available_physical<=reserve || available_commit<=reserve)return 0;
+    if(available_commit<=reserve)return 0;
     // Grow only the exhausted pool, by 50% (at least 128 headers). Leave system
     // headroom and consume at most one eighth of the currently available budget.
-    const auto room=std::min(available_physical-reserve,available_commit-reserve)/8;
+    const auto room=(available_commit-reserve)/8;
     const auto wanted=std::max<int64_t>(128,pool.capacity/2);
     const auto count=std::min<uint64_t>({static_cast<uint64_t>(wanted),room/pool.item_size,
         static_cast<uint64_t>(std::numeric_limits<int32_t>::max()-pool.capacity)});
